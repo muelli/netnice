@@ -1,0 +1,33 @@
+[package]
+name = "netnice"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "AGPL-3.0-or-later"
+description = "Run a command with lower network priority, like nice and ionice"
+repository = "https://github.com/muelli/netnice"
+homepage = "https://muelli.github.io/netnice/"
+readme = "README.md"
+keywords = ["network", "qos", "dscp", "seccomp", "ebpf"]
+categories = ["command-line-utilities", "network-programming"]
+build = "build.rs"
+include = ["src/**", "ebpf/**", "build.rs", "LICENSE", "README.md"]
+
+[features]
+default = ["ebpf"]
+# Compile the eBPF object with clang and enable `netnice setup`.
+ebpf = ["dep:aya"]
+
+[dependencies]
+clap = { version = "4.5", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "suggestions", "color", "env", "wrap_help"] }
+clap_complete = "4.5"
+clap_mangen = "0.2"
+libc = "0.2"
+log = { version = "0.4", features = ["std"] }
+aya = { version = "=0.13.1", optional = true }
+
+[profile.release]
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
