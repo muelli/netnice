@@ -151,6 +151,34 @@ fn comments_are_not_longer_than_code() {
     assert!(report.is_empty(), "shorten these comments, or remove the blank line after them:\n{}", report.join("\n"));
 }
 
+/// Collect every file below `dir`, except build output and version control data.
+fn all_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(dir).unwrap().map(|e| e.unwrap()) {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let skip = [".git", ".claude", "target", "dist", "_site"].contains(&name.as_str());
+        if entry.file_type().unwrap().is_dir() && !skip {
+            all_files(&entry.path(), out);
+        } else if entry.file_type().unwrap().is_file() {
+            out.push(entry.path());
+        }
+    }
+}
+
+#[test]
+fn no_em_dashes() {
+    let root = root();
+    let mut files = Vec::new();
+    all_files(&root, &mut files);
+    let mut bad = Vec::new();
+    for path in files {
+        let Ok(text) = fs::read_to_string(&path) else { continue };
+        for (n, line) in text.lines().enumerate().filter(|(_, l)| l.contains('\u{2014}')) {
+            bad.push(format!("{}:{}: {line}", path.strip_prefix(&root).unwrap().display(), n + 1));
+        }
+    }
+    assert!(bad.is_empty(), "replace each em dash with a semicolon or a new sentence:\n{}", bad.join("\n"));
+}
+
 #[test]
 fn license_is_agpl() {
     let manifest = fs::read_to_string(root().join("Cargo.toml")).unwrap();
