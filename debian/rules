@@ -1,0 +1,28 @@
+#!/usr/bin/make -f
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+include /usr/share/dpkg/architecture.mk
+
+# Build the static musl binary with the same script as the release tarball.
+# With the same SOURCE_DATE_EPOCH, the binary is the same as in the tarball.
+RUST_TARGET := $(DEB_HOST_GNU_CPU)-unknown-linux-musl
+STAGE = $(firstword $(wildcard target/$(RUST_TARGET)/package/netnice-*-$(RUST_TARGET)))
+PKG := debian/netnice
+
+%:
+	dh $@
+
+override_dh_auto_configure override_dh_auto_test override_dh_auto_clean:
+
+override_dh_auto_build:
+	scripts/build-release.sh $(RUST_TARGET) target/deb-dist
+
+override_dh_auto_install:
+	install -D -m 0755 $(STAGE)/netnice $(PKG)/usr/bin/netnice
+	install -D -m 0644 $(STAGE)/netnice.1 $(PKG)/usr/share/man/man1/netnice.1
+	install -D -m 0644 $(STAGE)/completions/netnice.bash $(PKG)/usr/share/bash-completion/completions/netnice
+	install -D -m 0644 $(STAGE)/completions/_netnice $(PKG)/usr/share/zsh/vendor-completions/_netnice
+	install -D -m 0644 $(STAGE)/completions/netnice.fish $(PKG)/usr/share/fish/vendor_completions.d/netnice.fish
+
+# The release build is stripped already. Keep it byte for byte equal to the signed tarball.
+override_dh_strip override_dh_dwz:

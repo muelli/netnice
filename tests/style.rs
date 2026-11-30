@@ -180,6 +180,17 @@ fn no_em_dashes() {
 }
 
 #[test]
+fn debian_version_matches_cargo() {
+    let root = root();
+    let cargo = fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    let version = cargo.lines().find_map(|l| l.strip_prefix("version = \"")).unwrap().trim_end_matches('"');
+    let changelog = fs::read_to_string(root.join("debian/changelog")).unwrap();
+    let first = changelog.lines().next().unwrap();
+    let deb = first.split(['(', ')']).nth(1).unwrap();
+    assert_eq!(deb, version.replace('-', "~"), "debian/changelog must have the Cargo.toml version, with ~ for -");
+}
+
+#[test]
 fn license_is_agpl() {
     let manifest = fs::read_to_string(root().join("Cargo.toml")).unwrap();
     assert!(

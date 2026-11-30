@@ -1,0 +1,27 @@
+Source: netnice
+Section: net
+Priority: optional
+Maintainer: Tobias Mueller <muelli@cryptobitch.de>
+Build-Depends: debhelper-compat (= 13), clang, cargo (>= 1.85) | rustup
+Standards-Version: 4.7.0
+Homepage: https://muelli.github.io/netnice/
+Vcs-Browser: https://github.com/muelli/netnice
+Vcs-Git: https://github.com/muelli/netnice.git
+Rules-Requires-Root: no
+
+Package: netnice
+Architecture: amd64 arm64
+Depends: ${misc:Depends}
+Recommends: passt | slirp4netns, iproute2
+Suggests: systemd
+Description: run a command with lower network priority
+ netnice is to network traffic what nice(1) is to CPU time and ionice(1)
+ is to disk I/O. It marks the sockets of a command and of all its child
+ processes as bulk traffic (SO_PRIORITY 2 and DSCP CS1), and it can cap
+ the bandwidth of the command.
+ .
+ It has three backends: an eBPF cgroup hook (set up once with root),
+ seccomp user notification (no setup), and a rootless network namespace
+ with pasta or slirp4netns (the only backend that caps bandwidth).
+ .
+ The binary is linked statically with musl.
