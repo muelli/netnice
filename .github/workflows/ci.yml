@@ -154,3 +154,74 @@ jobs:
             ${{ runner.temp }}/out-a
             ${{ runner.temp }}/out-b
           retention-days: 7
+
+  scripts:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Shellcheck
+        run: shellcheck scripts/*.sh
+      - name: Self-test of the nightly version
+        run: |
+          scripts/nightly-version.sh --self-test
+          echo "nightly version of this commit: $(scripts/nightly-version.sh)"
+
+  deb:
+    name: deb (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            target: x86_64-unknown-linux-musl
+            runner: ubuntu-24.04
+          - arch: arm64
+            target: aarch64-unknown-linux-musl
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    env:
+      TARGET: ${{ matrix.target }}
+      CLANG: clang-18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install clang and the Debian packaging tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-18 binutils debhelper dpkg-dev lintian
+      - name: Install Rust (rust-toolchain.toml)
+        run: |
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+              | sh -s -- -y --no-modify-path --profile minimal --default-toolchain none
+            echo "$HOME/.cargo/bin" >>"$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup toolchain install
+          rustup target add "$TARGET"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # -d: cargo comes from rustup, not from a Debian package.
+      - name: Build the Debian package
+        run: |
+          SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+          export SOURCE_DATE_EPOCH
+          dpkg-buildpackage -b -us -uc -d
+          mkdir -p deb
+          cp ../netnice_*.deb deb/
+      - name: Lintian
+        run: lintian --fail-on error --suppress-tags bad-distribution-in-changes-file ../netnice_*.changes
+      - name: Install the package and run it
+        run: |
+          sudo apt-get install -y ./deb/netnice_*.deb
+          netnice --version
+          dpkg -L netnice
+          sudo apt-get remove -y netnice
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: deb-${{ matrix.arch }}
+          path: deb/
+          if-no-files-found: error
+          retention-days: 14

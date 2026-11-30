@@ -1,51 +1,131 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Publish the website and the signed APT repository on GitHub Pages. Both go
+# into one site, because GitHub Pages serves one site for each repository.
+# The APT repository is rebuilt from the .deb files of all GitHub releases
+# (scripts/apt-repo.sh), so this run keeps no state. nightly-deb.yml calls it
+# after each push to main, and release.yml after each release: a release made
+# with GITHUB_TOKEN does not start other workflows. See docs/apt-repository.md.
 name: Pages
 
 on:
-  push:
-    branches: [main]
+  workflow_call:
+    secrets:
+      APT_SIGNING_KEY:
+        description: Armored, passphrase-less OpenPGP secret key that signs the APT repository
+        required: false
   workflow_dispatch:
 
 permissions:
   contents: read
 
-# Deploy one site at a time. Do not cancel a deployment that runs.
-concurrency:
-  group: pages
-  cancel-in-progress: false
-
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  build:
+  publish:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+      attestations: write
+    # Deploy one site at a time. Do not cancel a deployment that runs.
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url || steps.retry.outputs.page_url }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install clang and mandoc
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang mandoc
+      - name: Install clang, mandoc and apt-ftparchive
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang mandoc apt-utils gnupg
       - name: Install Rust (rust-toolchain.toml)
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Build netnice
         run: cargo build --locked --release
-      - name: Build the site
+
+      - name: Check for the APT signing key
+        id: key
+        env:
+          APT_SIGNING_KEY: ${{ secrets.APT_SIGNING_KEY }}
+        run: |
+          if [ -n "$APT_SIGNING_KEY" ]; then
+            echo "apt=true" >>"$GITHUB_OUTPUT"
+          else
+            echo "::warning::The secret APT_SIGNING_KEY is not set. Deploy the website without the APT repository."
+            echo "apt=false" >>"$GITHUB_OUTPUT"
+          fi
+
+      # stable: final releases. testing: every release, RCs included.
+      # nightly: the rolling `nightly` pre-release, and nothing else.
+      - name: Download the .deb files of all releases
+        if: steps.key.outputs.apt == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -o pipefail
+          mkdir -p debs/stable debs/testing debs/nightly
+          gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --limit 1000 \
+            --json tagName,isPrerelease --jq '.[] | [.tagName, .isPrerelease] | @tsv' \
+            | while IFS=$'\t' read -r tag prerelease; do
+                # Old releases have no .deb.
+                names=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
+                grep -q '\.deb$' <<<"$names" || continue
+                mkdir -p "dl/$tag"
+                gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern '*.deb' --dir "dl/$tag"
+                if [ "$tag" = nightly ]; then
+                  cp "dl/$tag"/*.deb debs/nightly/
+                  continue
+                fi
+                cp "dl/$tag"/*.deb debs/testing/
+                if [ "$prerelease" != true ]; then cp "dl/$tag"/*.deb debs/stable/; fi
+              done
+          ls -l debs/stable debs/testing debs/nightly
+
+      - name: Build the signed APT repository
+        if: steps.key.outputs.apt == 'true'
+        env:
+          APT_SIGNING_KEY: ${{ secrets.APT_SIGNING_KEY }}
+        run: scripts/apt-repo.sh debs _site
+
+      # Without the APT repository, build-site.sh removes the APT section from the page.
+      - name: Build the website
         run: scripts/build-site.sh target/release/netnice _site
+
+      # The subject names are the paths in the site, for example dists/stable/InRelease.
+      - name: List the repository index files
+        if: steps.key.outputs.apt == 'true'
+        working-directory: _site
+        run: |
+          sha256sum dists/*/Release dists/*/InRelease dists/*/Release.gpg \
+            dists/*/main/binary-*/Packages* >"$RUNNER_TEMP/apt-index.sha256"
+          cat "$RUNNER_TEMP/apt-index.sha256"
+      - name: Attest the repository index files
+        if: steps.key.outputs.apt == 'true'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: ${{ runner.temp }}/apt-index.sha256
+
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: _site/
 
-  deploy:
-    needs: build
-    runs-on: ubuntu-24.04
-    permissions:
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
-      - id: deployment
+      # The artifact listing sometimes lags behind the upload by a few seconds.
+      - name: Deploy to GitHub Pages
+        id: deployment
+        continue-on-error: true
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+      - name: Wait before the second deploy attempt
+        if: steps.deployment.outcome == 'failure'
+        run: sleep 30
+      - name: Deploy to GitHub Pages (second attempt)
+        id: retry
+        if: steps.deployment.outcome == 'failure'
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

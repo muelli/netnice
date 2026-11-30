@@ -1,0 +1,184 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Build a .deb for amd64 and arm64 from each push to main, put it on the
+# rolling pre-release `nightly`, and update the website and the APT
+# repository (nightly suite). The tag `nightly` does not match `v*`, so it
+# does not start release.yml. See docs/apt-repository.md.
+name: Nightly packages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# Each job gets only the permissions that it needs.
+permissions: {}
+
+# One run at a time. Do not cancel a run that has started.
+concurrency:
+  group: nightly-deb
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: build (${{ matrix.arch }})
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - arch: amd64
+            target: x86_64-unknown-linux-musl
+            runner: ubuntu-24.04
+          - arch: arm64
+            target: aarch64-unknown-linux-musl
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    env:
+      ARCH: ${{ matrix.arch }}
+      TARGET: ${{ matrix.target }}
+      CLANG: clang-18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install clang and the Debian packaging tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-18 binutils debhelper dpkg-dev lintian
+      - name: Install Rust (rust-toolchain.toml)
+        run: |
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+              | sh -s -- -y --no-modify-path --profile minimal --default-toolchain none
+            echo "$HOME/.cargo/bin" >>"$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup toolchain install
+          rustup target add "$TARGET"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # Only in this checkout. The nightly version is never committed.
+      - name: Write the nightly version into debian/changelog
+        id: version
+        run: |
+          scripts/nightly-version.sh --self-test >/dev/null
+          version=$(scripts/nightly-version.sh --changelog)
+          stamp=${version##*git}
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+          echo "asset=netnice-nightly-${stamp%%.*}-${stamp#*.}-$ARCH.deb" >>"$GITHUB_OUTPUT"
+          head -n 6 debian/changelog
+      - name: Build the Debian package
+        run: |
+          SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+          export SOURCE_DATE_EPOCH
+          dpkg-buildpackage -b -us -uc -d
+          lintian --fail-on error --suppress-tags bad-distribution-in-changes-file ../netnice_*.changes
+      - name: Name the package for the release
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          ASSET: ${{ steps.version.outputs.asset }}
+        run: |
+          deb="../netnice_${VERSION}_$ARCH.deb"
+          test "$(dpkg-deb -f "$deb" Version)" = "$VERSION"
+          mkdir -p out
+          cp "$deb" "out/$ASSET"
+          dpkg-deb --info "out/$ASSET"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nightly-${{ matrix.arch }}
+          path: out/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      # Move the tag, edit the release and upload the assets.
+      contents: write
+      # Get an OIDC token for the attestation.
+      id-token: write
+      attestations: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      # Keep the newest packages of this many commits for each architecture.
+      KEEP: 30
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: nightly-*
+          merge-multiple: true
+          path: out
+      - name: Attest build provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: out/netnice-nightly-*.deb
+      - name: Write the release notes
+        env:
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          deb=$(find out -name 'netnice-nightly-*-amd64.deb' | head -n 1)
+          version=$(dpkg-deb -f "$deb" Version)
+          name=$(basename "$deb")
+          time=${version##*git}
+          time=${time%%.*}
+          cat >notes.md <<EOF
+          Rolling build of the newest commit on \`main\`. It is not tested beyond CI.
+
+          Commit: [${GITHUB_SHA:0:8}]($REPO_URL/commit/$GITHUB_SHA), committed at $time UTC.
+          Debian version: \`$version\`. The binary itself (\`netnice --version\`)
+          reports the version in Cargo.toml.
+
+          The \`nightly\` suite of the APT repository has these packages. See
+          [docs/apt-repository.md]($REPO_URL/blob/main/docs/apt-repository.md).
+          This release keeps the packages of the last $KEEP commits for each architecture.
+
+          Verify the build provenance of a package:
+
+          \`\`\`sh
+          gh attestation verify $name --repo $GITHUB_REPOSITORY
+          \`\`\`
+          EOF
+          cat notes.md
+      - name: Move the nightly release to this commit
+        run: |
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/nightly" >/dev/null 2>&1; then
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/nightly" \
+              -f sha="$GITHUB_SHA" -F force=true >/dev/null
+          fi
+          if gh release view nightly --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release edit nightly --repo "$GITHUB_REPOSITORY" \
+              --prerelease --title "netnice nightly" --notes-file notes.md
+          else
+            gh release create nightly --repo "$GITHUB_REPOSITORY" \
+              --prerelease --target "$GITHUB_SHA" --title "netnice nightly" --notes-file notes.md
+          fi
+      - name: Upload the packages
+        run: gh release upload nightly --repo "$GITHUB_REPOSITORY" --clobber out/netnice-nightly-*.deb
+      # The time stamp in the name has a fixed width, so the names sort by time.
+      - name: Delete old packages
+        run: |
+          names=$(gh release view nightly --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
+          for arch in amd64 arm64; do
+            printf '%s\n' "$names" \
+              | { grep -E "^netnice-nightly-[0-9]{14}-[0-9a-f]+-$arch\.deb\$" || true; } \
+              | sort -r | tail -n "+$((KEEP + 1))" \
+              | while read -r name; do
+                  echo "delete $name"
+                  gh release delete-asset nightly "$name" --repo "$GITHUB_REPOSITORY" --yes
+                done
+          done
+
+  pages:
+    needs: publish
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/pages.yml
+    secrets: inherit

@@ -135,25 +135,66 @@ contain the man page and the bash, zsh and fish completions.
 
 ## Install
 
-Static binaries for x86_64 and aarch64 are on the
-[releases page](https://github.com/muelli/netnice/releases). Verify, then unpack:
+The commands in this section work in bash, zsh and fish.
+
+### Debian and Ubuntu (APT repository)
+
+The signed APT repository at <https://muelli.github.io/netnice/> has
+packages for amd64 and arm64. Get the key and show its fingerprint:
 
 ```sh
-V=0.1.0 T=x86_64-unknown-linux-musl
+sudo install -d -m 0755 /etc/apt/keyrings
+curl -fsSL https://muelli.github.io/netnice/netnice-archive-keyring.asc \
+  | sudo tee /etc/apt/keyrings/netnice.asc > /dev/null
+gpg --show-keys /etc/apt/keyrings/netnice.asc
+```
+
+Compare the fingerprint with the fingerprint on the
+[website](https://muelli.github.io/netnice/#apt). Then add the source and
+install netnice:
+
+```sh
+printf '%s\n' 'Types: deb' 'URIs: https://muelli.github.io/netnice/' \
+  'Suites: stable' 'Components: main' 'Signed-By: /etc/apt/keyrings/netnice.asc' \
+  | sudo tee /etc/apt/sources.list.d/netnice.sources > /dev/null
+sudo apt update
+sudo apt install netnice
+```
+
+The suite `testing` adds release candidates, and the suite `nightly` has a
+package for each commit on `main`. See
+[docs/apt-repository.md](docs/apt-repository.md). A nightly package has a
+Debian version like `0.1.0~rc1+git20261130190000.9cbaabf7`, but
+`netnice --version` shows the version in `Cargo.toml`.
+
+Each release also has a `.deb` file for amd64 and arm64, with the same binary
+as the tarball. Install it with `sudo apt install ./netnice-0.1.0-rc1-amd64.deb`.
+
+### Release binaries
+
+Static binaries for x86_64 and aarch64 are on the
+[releases page](https://github.com/muelli/netnice/releases). Download one,
+verify it, then unpack it. Replace `0.1.0-rc1` with the version you want. On
+aarch64, write `aarch64` instead of `x86_64`. The
+[website](https://muelli.github.io/netnice/#binaries) shows these commands
+for the newest version.
+
+```sh
+gh release download v0.1.0-rc1 --repo muelli/netnice --pattern 'netnice-0.1.0-rc1-x86_64-unknown-linux-musl.tar.gz*'
 cosign verify-blob \
-  --bundle netnice-$V-$T.tar.gz.sigstore.json \
+  --bundle netnice-0.1.0-rc1-x86_64-unknown-linux-musl.tar.gz.sigstore.json \
   --certificate-identity-regexp '^https://github\.com/muelli/netnice/\.github/workflows/release\.yml@refs/tags/v' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  netnice-$V-$T.tar.gz
-gh attestation verify netnice-$V-$T.tar.gz --repo muelli/netnice
-tar xzf netnice-$V-$T.tar.gz
-install -m 0755 netnice-$V-$T/netnice ~/.local/bin/
+  netnice-0.1.0-rc1-x86_64-unknown-linux-musl.tar.gz
+gh attestation verify netnice-0.1.0-rc1-x86_64-unknown-linux-musl.tar.gz --repo muelli/netnice
+tar xzf netnice-0.1.0-rc1-x86_64-unknown-linux-musl.tar.gz
+install -m 0755 netnice-0.1.0-rc1-x86_64-unknown-linux-musl/netnice ~/.local/bin/
 ```
 
 `SHA256SUMS` has its own `.sigstore.json` bundle. Verify it the same way, then
 run `sha256sum --check --ignore-missing SHA256SUMS`.
 
-Or build from source:
+### From source
 
 ```sh
 cargo install --locked --git https://github.com/muelli/netnice
@@ -181,14 +222,19 @@ with the same toolchain give the same tarball. The release notes show the clang
 and linker versions. To reproduce a release on Ubuntu 24.04:
 
 ```sh
-git clone https://github.com/muelli/netnice && cd netnice
-git checkout v0.1.0
+git clone https://github.com/muelli/netnice
+cd netnice
+git checkout v0.1.0-rc1
 sudo apt-get install clang-18
 rustup target add x86_64-unknown-linux-musl
-CLANG=clang-18 SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) \
-  scripts/build-release.sh x86_64-unknown-linux-musl
+env CLANG=clang-18 scripts/build-release.sh x86_64-unknown-linux-musl
 sha256sum dist/*.tar.gz    # compare with SHA256SUMS of the release
 ```
+
+`scripts/build-release.sh` sets `SOURCE_DATE_EPOCH` to the time of the
+checked out commit. The `.deb` packages contain the same binary:
+`debian/rules` runs the same script, and the release workflow checks that the
+binaries are equal.
 
 ## License
 

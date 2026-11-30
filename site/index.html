@@ -80,19 +80,52 @@
     not, and which backend <code>auto</code> selects.</p>
 
   <h2 id="install">Install</h2>
-  <h3>Release binaries</h3>
+<!-- apt -->
+  <h3 id="apt">Debian and Ubuntu: APT repository</h3>
+  <p>The signed APT repository has netnice for amd64 and arm64. <code>apt upgrade</code>
+    then installs new releases. First get the signing key and show its fingerprint:</p>
+<pre class="copy"><code title="Click to select the whole block, then copy it">sudo install -d -m 0755 /etc/apt/keyrings
+curl -fsSL https://muelli.github.io/netnice/netnice-archive-keyring.asc \
+  | sudo tee /etc/apt/keyrings/netnice.asc > /dev/null
+gpg --show-keys /etc/apt/keyrings/netnice.asc</code></pre>
+  <p>Check that gpg shows this fingerprint:
+    <code class="fpr">@APT_FINGERPRINT@</code>. Then add the repository and install
+    netnice:</p>
+<pre class="copy"><code title="Click to select the whole block, then copy it">printf '%s\n' 'Types: deb' 'URIs: https://muelli.github.io/netnice/' \
+  'Suites: stable' 'Components: main' 'Signed-By: /etc/apt/keyrings/netnice.asc' \
+  | sudo tee /etc/apt/sources.list.d/netnice.sources > /dev/null
+sudo apt update
+sudo apt install netnice</code></pre>
+  <p>For release candidates, write <code>Suites: testing</code> in
+    <code>/etc/apt/sources.list.d/netnice.sources</code>. For a package of each commit on
+    <code>main</code>, write <code>Suites: stable nightly</code> and run
+    <code>sudo apt install netnice/nightly</code>. The
+    <a href="https://github.com/muelli/netnice/blob/main/docs/apt-repository.md">APT
+    repository documentation</a> explains the suites.</p>
+<!-- /apt -->
+
+  <h3 id="deb">Debian and Ubuntu: package file</h3>
+  <p>Each release also has a <code>.deb</code> file for amd64 and arm64. It contains the
+    same binary as the tarball below. Download it, verify its build provenance, and install
+    it. On arm64, write <code>arm64</code> instead of <code>amd64</code>.</p>
+<pre class="copy"><code title="Click to select the whole block, then copy it">gh release download v@VERSION@ --repo muelli/netnice --pattern netnice-@VERSION@-amd64.deb
+gh attestation verify netnice-@VERSION@-amd64.deb --repo muelli/netnice
+sudo apt install ./netnice-@VERSION@-amd64.deb</code></pre>
+
+  <h3 id="binaries">Release binaries</h3>
   <p>The <a href="https://github.com/muelli/netnice/releases">releases page</a> has static
     binaries for x86_64 and aarch64. Each tarball also has the man page and completions
-    for bash, zsh and fish. Verify the cosign signature before you unpack:</p>
-<pre class="copy"><code title="Click to select the whole block, then copy it">V=0.1.0 T=x86_64-unknown-linux-musl
+    for bash, zsh and fish. Verify the cosign signature before you unpack. On aarch64,
+    write <code>aarch64</code> instead of <code>x86_64</code>.</p>
+<pre class="copy"><code title="Click to select the whole block, then copy it">gh release download v@VERSION@ --repo muelli/netnice --pattern 'netnice-@VERSION@-x86_64-unknown-linux-musl.tar.gz*'
 cosign verify-blob \
-  --bundle netnice-$V-$T.tar.gz.sigstore.json \
+  --bundle netnice-@VERSION@-x86_64-unknown-linux-musl.tar.gz.sigstore.json \
   --certificate-identity-regexp '^https://github\.com/muelli/netnice/\.github/workflows/release\.yml@refs/tags/v' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  netnice-$V-$T.tar.gz
-gh attestation verify netnice-$V-$T.tar.gz --repo muelli/netnice
-tar xzf netnice-$V-$T.tar.gz
-install -m 0755 netnice-$V-$T/netnice ~/.local/bin/</code></pre>
+  netnice-@VERSION@-x86_64-unknown-linux-musl.tar.gz
+gh attestation verify netnice-@VERSION@-x86_64-unknown-linux-musl.tar.gz --repo muelli/netnice
+tar xzf netnice-@VERSION@-x86_64-unknown-linux-musl.tar.gz
+install -m 0755 netnice-@VERSION@-x86_64-unknown-linux-musl/netnice ~/.local/bin/</code></pre>
   <p>The builds are reproducible. The release notes tell you how to build the same
     tarball from the source.</p>
 
@@ -164,6 +197,9 @@ netnice check --interface eth0                           <span class="c"># shows
   <ul>
     <li><a href="man.html">Man page netnice(1)</a> (also <code>man netnice</code> after you install it)</li>
     <li><a href="https://github.com/muelli/netnice#readme">README</a>: logging, shell completions, exit status, builds</li>
+<!-- apt -->
+    <li><a href="https://github.com/muelli/netnice/blob/main/docs/apt-repository.md">APT repository</a>: suites, nightly packages, signing key</li>
+<!-- /apt -->
     <li><a href="https://github.com/muelli/netnice/issues">Report a problem</a></li>
   </ul>
 </main>

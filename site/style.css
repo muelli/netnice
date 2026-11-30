@@ -117,6 +117,9 @@ pre.copy code::before {
 }
 pre.copy code:hover::before { color: var(--accent); border-color: var(--accent); }
 
+/* A key fingerprint may break anywhere, so it fits on a narrow screen. */
+code.fpr { white-space: normal; overflow-wrap: anywhere; }
+
 .backends { display: grid; gap: 1rem; grid-template-columns: 1fr; margin: 0 0 1rem; padding: 0; list-style: none; }
 .backends > li {
   margin: 0;

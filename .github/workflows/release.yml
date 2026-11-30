@@ -45,8 +45,10 @@ jobs:
             echo "::error::tag $GITHUB_REF_NAME does not agree with version $version in Cargo.toml"
             exit 1
           fi
-      - name: Install clang
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang-18 binutils
+      - name: Install clang and the Debian packaging tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-18 binutils debhelper dpkg-dev lintian
       - name: Install Rust (rust-toolchain.toml)
         run: |
           if ! command -v rustup >/dev/null; then
@@ -62,6 +64,36 @@ jobs:
           SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
           export SOURCE_DATE_EPOCH
           scripts/build-release.sh "$TARGET" dist
+      # debian/rules runs scripts/build-release.sh too. dpkg-buildpackage keeps
+      # SOURCE_DATE_EPOCH, so the .deb gets the same binary as the tarball.
+      # -d: cargo comes from rustup, not from a Debian package.
+      - name: Build the Debian package
+        run: |
+          SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+          export SOURCE_DATE_EPOCH
+          dpkg-buildpackage -b -us -uc -d
+          lintian --fail-on error --suppress-tags bad-distribution-in-changes-file ../netnice_*.changes
+      # GitHub changes "~" in asset names, so name the asset after the Cargo version.
+      - name: Check that the .deb has the binary of the tarball
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          set -- ../netnice_*.deb
+          if [ $# -ne 1 ] || [ ! -f "$1" ]; then
+            echo "::error::expected one .deb, found: $*"
+            exit 1
+          fi
+          deb=$1
+          arch=$(dpkg-deb -f "$deb" Architecture)
+          check="$RUNNER_TEMP/deb-check"
+          mkdir -p "$check/deb" "$check/tar"
+          dpkg-deb -x "$deb" "$check/deb"
+          tar -xzf "dist/netnice-$version-$TARGET.tar.gz" -C "$check/tar"
+          if ! cmp "$check/deb/usr/bin/netnice" "$check/tar/netnice-$version-$TARGET/netnice"; then
+            echo "::error::the binary in $deb differs from the binary in the tarball"
+            exit 1
+          fi
+          cp "$deb" "dist/netnice-$version-$arch.deb"
+          dpkg-deb --info "dist/netnice-$version-$arch.deb"
       - name: Record the build environment
         run: |
           {
@@ -75,7 +107,9 @@ jobs:
             echo "clang package: $(dpkg-query -W -f '${Package} ${Version}' clang-18)"
             echo "ld: $(ld --version | head -n 1)"
             echo "binutils package: $(dpkg-query -W -f '${Package} ${Version}' binutils)"
-            (cd dist && sha256sum ./*.tar.gz)
+            echo "dpkg-dev package: $(dpkg-query -W -f '${Package} ${Version}' dpkg-dev)"
+            echo "debhelper package: $(dpkg-query -W -f '${Package} ${Version}' debhelper)"
+            (cd dist && sha256sum ./*.tar.gz ./*.deb)
           } >"dist/buildinfo-$TARGET.txt"
           cat "dist/buildinfo-$TARGET.txt"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -101,13 +135,13 @@ jobs:
       - name: Make SHA256SUMS
         working-directory: dist
         run: |
-          sha256sum netnice-*.tar.gz >SHA256SUMS
+          sha256sum netnice-*.tar.gz netnice-*.deb >SHA256SUMS
           cat SHA256SUMS
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - name: Sign with cosign (keyless)
         working-directory: dist
         run: |
-          for f in netnice-*.tar.gz SHA256SUMS; do
+          for f in netnice-*.tar.gz netnice-*.deb SHA256SUMS; do
             cosign sign-blob --yes --bundle "$f.sigstore.json" "$f"
           done
       - name: Attest build provenance
@@ -115,6 +149,7 @@ jobs:
         with:
           subject-path: |
             dist/netnice-*.tar.gz
+            dist/netnice-*.deb
             dist/SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -136,57 +171,89 @@ jobs:
       - name: Write release notes
         env:
           REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+        # Every command in the notes works in bash, zsh and fish: literal file
+        # names, no variables, no $(...).
         run: |
           tag=$GITHUB_REF_NAME
+          site_url="https://${GITHUB_REPOSITORY_OWNER,,}.github.io/${GITHUB_REPOSITORY#*/}/"
+          epoch=$(sed -n 's/^SOURCE_DATE_EPOCH: //p' dist/buildinfo-x86_64-unknown-linux-musl.txt)
           cat >notes.md <<'EOF'
           ## Assets
 
           Static binaries (musl) for x86_64 and aarch64. Each tarball has the binary,
           the man page `netnice.1`, completions for bash, zsh and fish, LICENSE and README.md.
+          The Debian packages for amd64 and arm64 contain the same binary, byte for byte.
 
           ```
           @SUMS@
           ```
+
+          ## Install the Debian/Ubuntu package
+
+          Download the package, verify its build provenance, and install it:
+
+          ```sh
+          gh release download @TAG@ --repo @REPO@ --pattern netnice-@VERSION@-amd64.deb
+          gh attestation verify netnice-@VERSION@-amd64.deb --repo @REPO@
+          sudo apt install ./netnice-@VERSION@-amd64.deb
+          ```
+
+          On arm64, write `arm64` instead of `amd64`. To get new versions with
+          `apt upgrade`, use the signed APT repository instead. The
+          [website](@SITE_URL@#apt) and [docs/apt-repository.md](@REPO_URL@/blob/main/docs/apt-repository.md)
+          show how to add it. Release candidates are in its `testing` suite.
 
           ## Verify
 
           Signature (cosign keyless, Sigstore):
 
           ```sh
-          f=netnice-@VERSION@-x86_64-unknown-linux-musl.tar.gz
-          cosign verify-blob --bundle "$f.sigstore.json" \
+          cosign verify-blob \
+            --bundle netnice-@VERSION@-x86_64-unknown-linux-musl.tar.gz.sigstore.json \
             --certificate-identity '@REPO_URL@/.github/workflows/release.yml@@REF@' \
-            --certificate-oidc-issuer https://token.actions.githubusercontent.com "$f"
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            netnice-@VERSION@-x86_64-unknown-linux-musl.tar.gz
           ```
 
           To accept any release tag, use
           `--certificate-identity-regexp '^@REPO_URL@/\.github/workflows/release\.yml@refs/tags/v'`.
-          SHA256SUMS has its own bundle. Verify it the same way, then run
-          `sha256sum --check --ignore-missing SHA256SUMS`.
+          Each `.deb` and SHA256SUMS have their own bundle. Verify them the same way.
+          Then run `sha256sum --check --ignore-missing SHA256SUMS`.
 
           Build provenance (GitHub artifact attestation):
 
           ```sh
-          gh attestation verify "$f" --repo @REPO@
+          gh attestation verify netnice-@VERSION@-x86_64-unknown-linux-musl.tar.gz --repo @REPO@
           ```
 
           ## Reproduce
 
           Use Ubuntu 24.04 with the clang and binutils versions in the build environment below.
+          On an aarch64 host, write `aarch64` instead of `x86_64`.
 
           ```sh
-          git clone @REPO_URL@ netnice && cd netnice && git checkout @TAG@
+          git clone @REPO_URL@ netnice
+          cd netnice
+          git checkout @TAG@
           sudo apt-get install clang-18
-          rustup target add x86_64-unknown-linux-musl   # or aarch64-unknown-linux-musl
-          CLANG=clang-18 SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) \
-            scripts/build-release.sh x86_64-unknown-linux-musl
-          sha256sum dist/*.tar.gz   # compare with SHA256SUMS
+          rustup target add x86_64-unknown-linux-musl
+          env CLANG=clang-18 scripts/build-release.sh x86_64-unknown-linux-musl
+          sha256sum dist/netnice-@VERSION@-x86_64-unknown-linux-musl.tar.gz
+          ```
+
+          Compare the checksum with SHA256SUMS. To build the `.deb` with the same binary,
+          also install `debhelper` and `dpkg-dev`. Then run this command in the same
+          directory. It writes the package to the parent directory.
+
+          ```sh
+          env CLANG=clang-18 SOURCE_DATE_EPOCH=@EPOCH@ dpkg-buildpackage -b -us -uc -d
           ```
 
           ## Build environment
           EOF
           sed -i -e "s|@VERSION@|${tag#v}|g" -e "s|@TAG@|$tag|g" -e "s|@REF@|$GITHUB_REF|g" \
             -e "s|@REPO_URL@|$REPO_URL|g" -e "s|@REPO@|$GITHUB_REPOSITORY|g" \
+            -e "s|@SITE_URL@|$site_url|g" -e "s|@EPOCH@|$epoch|g" \
             -e "/^@SUMS@\$/{r dist/SHA256SUMS" -e 'd' -e '}' notes.md
           for f in dist/buildinfo-*.txt; do
             { echo; echo '```'; cat "$f"; echo '```'; } >>notes.md
@@ -207,6 +274,20 @@ jobs:
             ${pre:+--prerelease} \
             dist/netnice-*.tar.gz \
             dist/netnice-*.tar.gz.sigstore.json \
+            dist/netnice-*.deb \
+            dist/netnice-*.deb.sigstore.json \
             dist/SHA256SUMS \
             dist/SHA256SUMS.sigstore.json \
             dist/buildinfo-*.txt
+
+  # Update the website and the APT repository. A release made with GITHUB_TOKEN
+  # does not start other workflows, so call the Pages workflow here.
+  pages:
+    needs: publish
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/pages.yml
+    secrets: inherit
