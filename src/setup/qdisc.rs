@@ -16,28 +16,17 @@ pub fn tc_path() -> Option<PathBuf> {
 }
 
 pub fn tc(args: &[&str]) -> Result<Output> {
-    let tc = tc_path().ok_or_else(|| {
-        Error::new("tc not found").hint("Install iproute2 (the package that has `ip` and `tc`)")
-    })?;
+    let tc = tc_path()
+        .ok_or_else(|| Error::new("tc not found").hint("Install iproute2 (the package that has `ip` and `tc`)"))?;
     log::debug!("running {} {}", tc.display(), args.join(" "));
-    let out = Command::new(&tc)
-        .args(args)
-        .output()
-        .context("cannot run tc")?;
-    log::trace!(
-        "tc: {:?} {}",
-        out.status,
-        String::from_utf8_lossy(&out.stderr).trim()
-    );
+    let out = Command::new(&tc).args(args).output().context("cannot run tc")?;
+    log::trace!("tc: {:?} {}", out.status, String::from_utf8_lossy(&out.stderr).trim());
     Ok(out)
 }
 
 pub fn interfaces() -> Vec<String> {
     let mut v: Vec<String> = std::fs::read_dir(SYS_NET)
-        .map(|d| {
-            d.filter_map(|e| e.ok()?.file_name().into_string().ok())
-                .collect()
-        })
+        .map(|d| d.filter_map(|e| e.ok()?.file_name().into_string().ok()).collect())
         .unwrap_or_default();
     v.sort();
     v
@@ -52,10 +41,7 @@ pub fn exists(iface: &str) -> bool {
 }
 
 pub fn missing_interface(iface: &str) -> (String, String) {
-    (
-        format!("interface {iface} does not exist"),
-        format!("Use one of: {}", interfaces().join(", ")),
-    )
+    (format!("interface {iface} does not exist"), format!("Use one of: {}", interfaces().join(", ")))
 }
 
 fn is_wireless(iface: &str) -> bool {
@@ -72,56 +58,30 @@ pub fn classify(line: &str) -> (Status, String) {
         "cake" => {
             let mode = words
                 .iter()
-                .find(|w| {
-                    matches!(
-                        **w,
-                        "diffserv3" | "diffserv4" | "diffserv8" | "besteffort" | "precedence"
-                    )
-                })
+                .find(|w| matches!(**w, "diffserv3" | "diffserv4" | "diffserv8" | "besteffort" | "precedence"))
                 .copied()
                 .unwrap_or("diffserv3");
             if mode.starts_with("diffserv") {
-                (
-                    Status::Ok,
-                    format!("root qdisc is cake {mode}: CS1 traffic goes to the bulk tin"),
-                )
+                (Status::Ok, format!("root qdisc is cake {mode}: CS1 traffic goes to the bulk tin"))
             } else {
-                (
-                    Status::Warn,
-                    format!("root qdisc is cake {mode}: it ignores CS1"),
-                )
+                (Status::Warn, format!("root qdisc is cake {mode}: it ignores CS1"))
             }
         }
         "prio" | "pfifo_fast" => match priomap_bands(&words) {
-            Some((bulk, normal)) if bulk > normal => (
-                Status::Ok,
-                format!(
-                    "root qdisc is {kind}: priority 2 goes to band {bulk}, after band {normal}"
-                ),
-            ),
-            _ => (
-                Status::Warn,
-                format!("root qdisc is {kind}, but its priomap does not put priority 2 last"),
-            ),
+            Some((bulk, normal)) if bulk > normal => {
+                (Status::Ok, format!("root qdisc is {kind}: priority 2 goes to band {bulk}, after band {normal}"))
+            }
+            _ => (Status::Warn, format!("root qdisc is {kind}, but its priomap does not put priority 2 last")),
         },
-        "noqueue" => (
-            Status::Warn,
-            "root qdisc is noqueue: nothing sorts the traffic".to_string(),
-        ),
-        _ => (
-            Status::Warn,
-            format!("root qdisc is {kind}: it ignores CS1 and SO_PRIORITY"),
-        ),
+        "noqueue" => (Status::Warn, "root qdisc is noqueue: nothing sorts the traffic".to_string()),
+        _ => (Status::Warn, format!("root qdisc is {kind}: it ignores CS1 and SO_PRIORITY")),
     }
 }
 
 /// Bands of priority 2 (bulk) and priority 0 (best effort), from "priomap a b c ...".
 fn priomap_bands(words: &[&str]) -> Option<(u32, u32)> {
     let i = words.iter().position(|w| *w == "priomap")?;
-    let map: Vec<u32> = words[i + 1..]
-        .iter()
-        .map_while(|w| w.parse().ok())
-        .collect();
+    let map: Vec<u32> = words[i + 1..].iter().map_while(|w| w.parse().ok()).collect();
     Some((*map.get(2)?, *map.first()?))
 }
 
@@ -136,17 +96,11 @@ pub fn check_interface(iface: &str) -> Vec<Finding> {
         Ok(o) if o.status.success() => o,
         Ok(o) => {
             let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
-            return vec![Finding::warn(
-                format!("cannot read the qdisc of {iface}: {err}"),
-                "Check the interface name",
-            )];
+            return vec![Finding::warn(format!("cannot read the qdisc of {iface}: {err}"), "Check the interface name")];
         }
         Err(e) => {
             let hint = e.hints().first().cloned().unwrap_or_default();
-            return vec![Finding::warn(
-                format!("cannot read the qdisc of {iface}: {e}"),
-                hint,
-            )];
+            return vec![Finding::warn(format!("cannot read the qdisc of {iface}: {e}"), hint)];
         }
     };
     let text = String::from_utf8_lossy(&out.stdout);
@@ -156,9 +110,8 @@ pub fn check_interface(iface: &str) -> Vec<Finding> {
     let mut findings = Vec::new();
     if is_wireless(iface) {
         // mac80211 maps DSCP CS1 to the WMM background access category.
-        findings.push(Finding::ok(format!(
-            "{iface} is Wi-Fi: the driver sends CS1 traffic in the WMM background queue"
-        )));
+        findings
+            .push(Finding::ok(format!("{iface} is Wi-Fi: the driver sends CS1 traffic in the WMM background queue")));
         findings.push(Finding::ok(desc));
     } else if status == Status::Ok {
         findings.push(Finding::ok(desc));
@@ -207,9 +160,7 @@ mod install {
         if err.contains("unknown") || err.contains("Unknown") {
             let other = if qdisc == Qdisc::Cake { "prio" } else { "cake" };
             e = e
-                .hint(format!(
-                    "The kernel has no sch_{kind} module. Run `modprobe sch_{kind}` and try again"
-                ))
+                .hint(format!("The kernel has no sch_{kind} module. Run `modprobe sch_{kind}` and try again"))
                 .hint(format!("Or use --qdisc {other}, or --qdisc none"));
         }
         Err(e)
@@ -223,17 +174,11 @@ mod install {
         let err = String::from_utf8_lossy(&out.stderr);
         if out.status.success() {
             Ok(true)
-        } else if err.contains("handle of zero")
-            || err.contains("No such file")
-            || err.contains("Invalid handle")
-        {
+        } else if err.contains("handle of zero") || err.contains("No such file") || err.contains("Invalid handle") {
             log::debug!("no root qdisc on {iface}: {}", err.trim());
             Ok(false)
         } else {
-            Err(Error::new(format!(
-                "cannot remove the root qdisc of {iface}: {}",
-                err.trim()
-            )))
+            Err(Error::new(format!("cannot remove the root qdisc of {iface}: {}", err.trim())))
         }
     }
 }
@@ -249,35 +194,21 @@ mod tests {
     #[test]
     fn classifies_qdiscs() {
         assert_eq!(
-            status(
-                "qdisc cake 8001: root refcnt 2 bandwidth unlimited diffserv4 triple-isolate nonat"
-            ),
+            status("qdisc cake 8001: root refcnt 2 bandwidth unlimited diffserv4 triple-isolate nonat"),
+            Status::Ok
+        );
+        assert_eq!(status("qdisc cake 8001: root refcnt 2 bandwidth unlimited besteffort"), Status::Warn);
+        assert_eq!(status("qdisc cake 8001: root refcnt 2 bandwidth unlimited precedence"), Status::Warn);
+        assert_eq!(
+            status("qdisc prio 8001: root refcnt 2 bands 3 priomap 1 2 2 2 1 2 0 0 1 1 1 1 1 1 1 1"),
             Status::Ok
         );
         assert_eq!(
-            status("qdisc cake 8001: root refcnt 2 bandwidth unlimited besteffort"),
-            Status::Warn
-        );
-        assert_eq!(
-            status("qdisc cake 8001: root refcnt 2 bandwidth unlimited precedence"),
-            Status::Warn
-        );
-        assert_eq!(
-            status(
-                "qdisc prio 8001: root refcnt 2 bands 3 priomap 1 2 2 2 1 2 0 0 1 1 1 1 1 1 1 1"
-            ),
+            status("qdisc pfifo_fast 0: root refcnt 2 bands 3 priomap 1 2 2 2 1 2 0 0 1 1 1 1 1 1 1 1"),
             Status::Ok
         );
         assert_eq!(
-            status(
-                "qdisc pfifo_fast 0: root refcnt 2 bands 3 priomap 1 2 2 2 1 2 0 0 1 1 1 1 1 1 1 1"
-            ),
-            Status::Ok
-        );
-        assert_eq!(
-            status(
-                "qdisc prio 8001: root refcnt 2 bands 3 priomap 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1"
-            ),
+            status("qdisc prio 8001: root refcnt 2 bands 3 priomap 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1"),
             Status::Warn
         );
         for line in [

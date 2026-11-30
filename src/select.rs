@@ -21,10 +21,7 @@ pub fn select(args: &RunArgs, mut probe: impl FnMut(BackendKind) -> Probe) -> Re
         if netns.ready() && netns.limits {
             return Ok(BackendKind::Netns);
         }
-        return Err(unavailable(
-            "bandwidth limits need the netns backend, which does not work here",
-            &[netns],
-        ));
+        return Err(unavailable("bandwidth limits need the netns backend, which does not work here", &[netns]));
     }
     let mut probes = Vec::new();
     for kind in [BackendKind::Ebpf, BackendKind::Seccomp, BackendKind::Netns] {
@@ -46,29 +43,18 @@ pub fn select(args: &RunArgs, mut probe: impl FnMut(BackendKind) -> Probe) -> Re
 fn check_explicit(args: &RunArgs, probe: Probe) -> Result<BackendKind> {
     let kind = probe.kind;
     if args.wants_limits() && kind != BackendKind::Netns {
-        return Err(
-            Error::new(format!("the {} backend cannot cap bandwidth", kind.name()))
-                .hint("Use --backend netns, or remove --down-limit and --up-limit"),
-        );
+        return Err(Error::new(format!("the {} backend cannot cap bandwidth", kind.name()))
+            .hint("Use --backend netns, or remove --down-limit and --up-limit"));
     }
     if args.block_io_uring && kind != BackendKind::Seccomp {
-        return Err(Error::new(format!(
-            "--block-io-uring has no effect with the {} backend",
-            kind.name()
-        ))
-        .hint("Use --backend seccomp, or remove --block-io-uring"));
+        return Err(Error::new(format!("--block-io-uring has no effect with the {} backend", kind.name()))
+            .hint("Use --backend seccomp, or remove --block-io-uring"));
     }
     if args.wants_limits() && probe.ready() && !probe.limits {
-        return Err(unavailable(
-            "the netns backend cannot cap bandwidth here",
-            &[probe],
-        ));
+        return Err(unavailable("the netns backend cannot cap bandwidth here", &[probe]));
     }
     if !probe.ready() {
-        return Err(unavailable(
-            &format!("the {} backend does not work here", kind.name()),
-            &[probe],
-        ));
+        return Err(unavailable(&format!("the {} backend does not work here", kind.name()), &[probe]));
     }
     Ok(kind)
 }
@@ -78,11 +64,7 @@ fn unavailable(msg: &str, probes: &[Probe]) -> Error {
     let mut text = msg.to_string();
     let mut err_hints = Vec::new();
     for p in probes {
-        for f in p
-            .findings
-            .iter()
-            .filter(|f| f.status != crate::backend::Status::Ok)
-        {
+        for f in p.findings.iter().filter(|f| f.status != crate::backend::Status::Ok) {
             text.push_str(&format!("\n  {}: {}", p.kind.name(), f.text));
             if let Some(h) = &f.hint {
                 err_hints.push(format!("{}: {h}", p.kind.name()));
@@ -125,24 +107,15 @@ mod tests {
 
     #[test]
     fn auto_prefers_ebpf_then_seccomp_then_netns() {
-        assert_eq!(
-            select(&args(&[]), host(&[Ebpf, Seccomp, Netns], true)).unwrap(),
-            Ebpf
-        );
-        assert_eq!(
-            select(&args(&[]), host(&[Seccomp, Netns], true)).unwrap(),
-            Seccomp
-        );
+        assert_eq!(select(&args(&[]), host(&[Ebpf, Seccomp, Netns], true)).unwrap(), Ebpf);
+        assert_eq!(select(&args(&[]), host(&[Seccomp, Netns], true)).unwrap(), Seccomp);
         assert_eq!(select(&args(&[]), host(&[Netns], true)).unwrap(), Netns);
     }
 
     #[test]
     fn limits_select_netns() {
         let a = args(&["--up-limit", "1mbit"]);
-        assert_eq!(
-            select(&a, host(&[Ebpf, Seccomp, Netns], true)).unwrap(),
-            Netns
-        );
+        assert_eq!(select(&a, host(&[Ebpf, Seccomp, Netns], true)).unwrap(), Netns);
         assert!(select(&a, host(&[Ebpf, Seccomp, Netns], false)).is_err());
     }
 
@@ -159,22 +132,9 @@ mod tests {
     #[test]
     fn explicit_backend_validates_options() {
         let all = &[Ebpf, Seccomp, Netns];
-        assert!(
-            select(
-                &args(&["-b", "ebpf", "--down-limit", "1mbit"]),
-                host(all, true)
-            )
-            .is_err()
-        );
+        assert!(select(&args(&["-b", "ebpf", "--down-limit", "1mbit"]), host(all, true)).is_err());
         assert!(select(&args(&["-b", "netns", "--block-io-uring"]), host(all, true)).is_err());
         assert!(select(&args(&["-b", "seccomp"]), host(&[Ebpf], true)).is_err());
-        assert_eq!(
-            select(
-                &args(&["-b", "seccomp", "--block-io-uring"]),
-                host(all, true)
-            )
-            .unwrap(),
-            Seccomp
-        );
+        assert_eq!(select(&args(&["-b", "seccomp", "--block-io-uring"]), host(all, true)).unwrap(), Seccomp);
     }
 }

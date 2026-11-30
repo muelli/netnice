@@ -84,12 +84,7 @@ fn systemctl(args: &[&str]) -> bool {
         Ok(o) if o.status.success() => true,
         Ok(o) => {
             let err = String::from_utf8_lossy(&o.stderr);
-            log::debug!(
-                "systemctl {} failed with {}: {}",
-                args.join(" "),
-                o.status,
-                err.trim()
-            );
+            log::debug!("systemctl {} failed with {}: {}", args.join(" "), o.status, err.trim());
             false
         }
         Err(e) => {
@@ -102,10 +97,7 @@ fn systemctl(args: &[&str]) -> bool {
 /// Write the unit and enable it. Return a line for the summary.
 pub fn install(setup: &[String], teardown: &[String], iface: Option<&str>) -> Result<String> {
     let exe = std::env::current_exe().context("cannot find the path of netnice")?;
-    if ["/home/", "/tmp/", "/root/"]
-        .iter()
-        .any(|p| exe.starts_with(p))
-    {
+    if ["/home/", "/tmp/", "/root/"].iter().any(|p| exe.starts_with(p)) {
         log::warn!(
             "the boot unit runs {}, which may be missing at boot. Install netnice to /usr/local/bin",
             exe.display()
@@ -125,9 +117,7 @@ pub fn install(setup: &[String], teardown: &[String], iface: Option<&str>) -> Re
     if systemctl(&["enable", "--quiet", UNIT_NAME]) {
         Ok(format!("Boot unit: {UNIT_FILE} (enabled)"))
     } else {
-        Ok(format!(
-            "Boot unit: wrote {UNIT_FILE}, but cannot enable it. Run `systemctl enable {UNIT_NAME}`"
-        ))
+        Ok(format!("Boot unit: wrote {UNIT_FILE}, but cannot enable it. Run `systemctl enable {UNIT_NAME}`"))
     }
 }
 
@@ -149,10 +139,7 @@ mod tests {
     #[test]
     fn quotes_for_systemd() {
         assert_eq!(systemd_quote("/usr/bin/netnice"), "/usr/bin/netnice");
-        assert_eq!(
-            systemd_quote("/opt/my apps/netnice"),
-            "\"/opt/my apps/netnice\""
-        );
+        assert_eq!(systemd_quote("/opt/my apps/netnice"), "\"/opt/my apps/netnice\"");
         assert_eq!(systemd_quote("50%"), "50%%");
         assert_eq!(systemd_quote("a\"b"), "\"a\\\"b\"");
         assert_eq!(systemd_quote("$HOME"), "$$HOME");
@@ -185,12 +172,7 @@ mod tests {
         ] {
             assert!(text.contains(want), "missing {want:?} in:\n{text}");
         }
-        let text = unit_text(
-            Path::new("/usr/bin/netnice"),
-            &s(&["setup"]),
-            &s(&["teardown"]),
-            None,
-        );
+        let text = unit_text(Path::new("/usr/bin/netnice"), &s(&["setup"]), &s(&["teardown"]), None);
         assert!(!text.contains("After="));
         assert!(text.contains("ExecStart=/usr/bin/netnice setup\n"));
     }

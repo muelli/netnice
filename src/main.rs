@@ -25,12 +25,7 @@ fn main() {
         Some(Sub::Setup(a)) => setup::setup(&a).map(|()| 0),
         Some(Sub::Teardown(a)) => setup::teardown(&a).map(|()| 0),
         Some(Sub::Completions { shell }) => {
-            clap_complete::generate(
-                shell,
-                &mut Cli::command(),
-                "netnice",
-                &mut std::io::stdout(),
-            );
+            clap_complete::generate(shell, &mut Cli::command(), "netnice", &mut std::io::stdout());
             Ok(0)
         }
         Some(Sub::Manpage) => man::render(&mut std::io::stdout()).map(|()| 0),
@@ -61,10 +56,7 @@ fn suggest_subcommand(err: Error, args: &RunArgs) -> Error {
         return err;
     }
     let cmd = Cli::command();
-    let close = cmd
-        .get_subcommands()
-        .map(|s| s.get_name())
-        .find(|name| edit_distance(word, name) <= 2);
+    let close = cmd.get_subcommands().map(|s| s.get_name()).find(|name| edit_distance(word, name) <= 2);
     match close {
         Some(name) => err.hint(format!("To run the subcommand, use `netnice {name}`")),
         None => err,

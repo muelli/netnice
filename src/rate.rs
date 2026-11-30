@@ -28,13 +28,9 @@ impl FromStr for Rate {
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         let s = s.trim();
-        let split = s
-            .find(|c: char| !(c.is_ascii_digit() || c == '.'))
-            .unwrap_or(s.len());
+        let split = s.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(s.len());
         let (num, unit) = s.split_at(split);
-        let value: f64 = num
-            .parse()
-            .map_err(|_| format!("'{s}' does not start with a number ({RATE_HELP})"))?;
+        let value: f64 = num.parse().map_err(|_| format!("'{s}' does not start with a number ({RATE_HELP})"))?;
         let unit = unit.trim().trim_end_matches("/s").trim_end_matches("ps");
         let (prefix, bits) = match unit {
             u if u.ends_with("bit") => (&u[..u.len() - 3], true),
@@ -54,13 +50,9 @@ impl FromStr for Rate {
         };
         let bps = value * scale * if bits { 1.0 } else { 8.0 };
         if !(bps >= 8.0 && bps <= u64::MAX as f64) {
-            return Err(format!(
-                "'{s}' is out of range; use at least 8bit ({RATE_HELP})"
-            ));
+            return Err(format!("'{s}' is out of range; use at least 8bit ({RATE_HELP})"));
         }
-        Ok(Rate {
-            bits_per_sec: bps as u64,
-        })
+        Ok(Rate { bits_per_sec: bps as u64 })
     }
 }
 

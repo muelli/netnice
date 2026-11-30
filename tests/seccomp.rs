@@ -15,27 +15,13 @@ def marks(s):
 ";
 
 fn skip_reason(needs_python: bool) -> Option<&'static str> {
-    if needs_python
-        && !Command::new("python3")
-            .args(["-c", ""])
-            .status()
-            .is_ok_and(|s| s.success())
-    {
+    if needs_python && !Command::new("python3").args(["-c", ""]).status().is_ok_and(|s| s.success()) {
         return Some("python3 is missing");
     }
-    let out = Command::new(NETNICE)
-        .arg("check")
-        .output()
-        .expect("run netnice check");
+    let out = Command::new(NETNICE).arg("check").output().expect("run netnice check");
     let text = String::from_utf8_lossy(&out.stdout);
-    let ready = text
-        .lines()
-        .any(|l| l.split_whitespace().eq(["seccomp", "ready"]));
-    if !ready {
-        Some("the seccomp backend does not work here")
-    } else {
-        None
-    }
+    let ready = text.lines().any(|l| l.split_whitespace().eq(["seccomp", "ready"]));
+    if !ready { Some("the seccomp backend does not work here") } else { None }
 }
 
 macro_rules! require {
@@ -48,20 +34,11 @@ macro_rules! require {
 }
 
 fn netnice(extra: &[&str], command: &[&str]) -> Output {
-    Command::new(NETNICE)
-        .args(["-b", "seccomp"])
-        .args(extra)
-        .arg("--")
-        .args(command)
-        .output()
-        .unwrap()
+    Command::new(NETNICE).args(["-b", "seccomp"]).args(extra).arg("--").args(command).output().unwrap()
 }
 
 fn python(script: &str) -> String {
-    stdout(netnice(
-        &[],
-        &["python3", "-c", &format!("{MARKS}{script}")],
-    ))
+    stdout(netnice(&[], &["python3", "-c", &format!("{MARKS}{script}")]))
 }
 
 fn stdout(out: Output) -> String {
@@ -150,12 +127,7 @@ try:
     print(s.getsockopt(socket.SOL_SOCKET, socket.SO_PRIORITY), s.getsockopt(socket.IPPROTO_IPV6, socket.IPV6_TCLASS))
 except OSError as e:
     print('errno', e.errno)";
-    let direct = stdout(
-        Command::new("python3")
-            .args(["-c", script])
-            .output()
-            .unwrap(),
-    );
+    let direct = stdout(Command::new("python3").args(["-c", script]).output().unwrap());
     let marked = stdout(netnice(&[], &["python3", "-c", script]));
     if direct.starts_with("errno") {
         assert_eq!(marked, direct);
@@ -174,27 +146,16 @@ fd = libc.syscall(425, 1, buf)
 print(ctypes.get_errno() if fd < 0 else 'ok')
 if fd >= 0:
     os.close(fd)";
-    let direct = stdout(
-        Command::new("python3")
-            .args(["-c", script])
-            .output()
-            .unwrap(),
-    );
+    let direct = stdout(Command::new("python3").args(["-c", script]).output().unwrap());
     assert_eq!(stdout(netnice(&[], &["python3", "-c", script])), direct);
-    assert_eq!(
-        stdout(netnice(&["--block-io-uring"], &["python3", "-c", script])),
-        "38\n"
-    );
+    assert_eq!(stdout(netnice(&["--block-io-uring"], &["python3", "-c", script])), "38\n");
 }
 
 #[test]
 fn exit_status_is_passed_on() {
     require!(false);
     assert_eq!(netnice(&[], &["sh", "-c", "exit 7"]).status.code(), Some(7));
-    assert_eq!(
-        netnice(&[], &["sh", "-c", "kill -TERM $$"]).status.signal(),
-        Some(libc::SIGTERM)
-    );
+    assert_eq!(netnice(&[], &["sh", "-c", "kill -TERM $$"]).status.signal(), Some(libc::SIGTERM));
 }
 
 #[test]
@@ -208,10 +169,7 @@ fn missing_command_gives_127() {
 #[test]
 fn signals_are_forwarded() {
     require!(false);
-    let mut child = Command::new(NETNICE)
-        .args(["-b", "seccomp", "--", "sleep", "30"])
-        .spawn()
-        .unwrap();
+    let mut child = Command::new(NETNICE).args(["-b", "seccomp", "--", "sleep", "30"]).spawn().unwrap();
     std::thread::sleep(Duration::from_millis(300));
     // SAFETY: kill with the PID of our own child.
     unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
@@ -223,25 +181,16 @@ fn background_supervisor_serves_daemons() {
     require!(true);
     let path = unique_path("daemon");
     let tmp = path.with_extension("tmp");
-    let py = format!(
-        "{MARKS}open('{t}', 'w').write(marks(socket.socket()))",
-        t = tmp.display()
-    );
+    let py = format!("{MARKS}open('{t}', 'w').write(marks(socket.socket()))", t = tmp.display());
     let job = format!(
         "(sleep 1; python3 -c \"{py}\"; mv {t} {p}) </dev/null >/dev/null 2>&1 &",
         t = tmp.display(),
         p = path.display()
     );
     let start = Instant::now();
-    let out = Command::new(NETNICE)
-        .args(["-b", "seccomp", "--", "sh", "-c", &job])
-        .output()
-        .unwrap();
+    let out = Command::new(NETNICE).args(["-b", "seccomp", "--", "sh", "-c", &job]).output().unwrap();
     assert!(out.status.success(), "{out:?}");
-    assert!(
-        start.elapsed() < Duration::from_millis(900),
-        "netnice waited for the daemon"
-    );
+    assert!(start.elapsed() < Duration::from_millis(900), "netnice waited for the daemon");
     assert!(!path.exists());
 
     while !path.exists() && start.elapsed() < Duration::from_secs(20) {
@@ -253,10 +202,7 @@ fn background_supervisor_serves_daemons() {
     // The background supervisor exits when the daemon is gone.
     let marker = path.to_string_lossy().into_owned();
     while supervisor_alive(&marker) {
-        assert!(
-            start.elapsed() < Duration::from_secs(20),
-            "background supervisor did not exit"
-        );
+        assert!(start.elapsed() < Duration::from_secs(20), "background supervisor did not exit");
         std::thread::sleep(Duration::from_millis(50));
     }
 }

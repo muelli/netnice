@@ -21,9 +21,7 @@ fn cgroup2_mount() -> Option<PathBuf> {
     let text = std::fs::read_to_string("/proc/self/mountinfo").ok()?;
     text.lines().find_map(|l| {
         let (left, right) = l.split_once(" - ")?;
-        right
-            .starts_with("cgroup2 ")
-            .then(|| left.split(' ').nth(4).map(PathBuf::from))?
+        right.starts_with("cgroup2 ").then(|| left.split(' ').nth(4).map(PathBuf::from))?
     })
 }
 
@@ -76,11 +74,7 @@ impl Sandbox {
         std::fs::create_dir_all(&cgroup).unwrap();
         let state_dir = std::env::temp_dir().join(&name);
         std::fs::create_dir_all(&state_dir).unwrap();
-        Sandbox {
-            cgroup,
-            bpf_dir: Path::new("/sys/fs/bpf").join(&name),
-            state_dir,
-        }
+        Sandbox { cgroup, bpf_dir: Path::new("/sys/fs/bpf").join(&name), state_dir }
     }
 
     fn state_file(&self) -> PathBuf {
@@ -116,10 +110,7 @@ impl Sandbox {
 
     /// Number of programs attached to the sandbox cgroup, per hook.
     fn attached(&self) -> Vec<u32> {
-        HOOKS
-            .iter()
-            .map(|(_, t)| prog_query(&self.cgroup, *t))
-            .collect()
+        HOOKS.iter().map(|(_, t)| prog_query(&self.cgroup, *t)).collect()
     }
 
     /// Run the marks helper in the child cgroup `sub` and return (tcp, udp) marks.
@@ -128,11 +119,7 @@ impl Sandbox {
         std::fs::create_dir_all(&dir).unwrap();
         let exe = std::env::current_exe().unwrap();
         let out = Command::new("/bin/sh")
-            .args([
-                "-c",
-                r#"echo $$ > "$1/cgroup.procs" && shift && exec "$@""#,
-                "sh",
-            ])
+            .args(["-c", r#"echo $$ > "$1/cgroup.procs" && shift && exec "$@""#, "sh"])
             .arg(&dir)
             .arg(exe)
             .args(["--exact", "marks_helper", "--nocapture", "--test-threads=1"])
@@ -143,20 +130,9 @@ impl Sandbox {
         let line = text
             .lines()
             .find_map(|l| l.split_once("MARKS ").map(|(_, m)| m))
-            .unwrap_or_else(|| {
-                panic!(
-                    "helper failed: {text}{}",
-                    String::from_utf8_lossy(&out.stderr)
-                )
-            });
-        let v: Vec<i32> = line
-            .split_whitespace()
-            .map(|w| w.parse().unwrap())
-            .collect();
-        Marks {
-            tcp: (v[0], v[1]),
-            udp: (v[2], v[3]),
-        }
+            .unwrap_or_else(|| panic!("helper failed: {text}{}", String::from_utf8_lossy(&out.stderr)));
+        let v: Vec<i32> = line.split_whitespace().map(|w| w.parse().unwrap()).collect();
+        Marks { tcp: (v[0], v[1]), udp: (v[2], v[3]) }
     }
 }
 
@@ -190,14 +166,8 @@ struct Marks {
     udp: (i32, i32),
 }
 
-const MARKED: Marks = Marks {
-    tcp: (2, 0x20),
-    udp: (2, 0x20),
-};
-const UNMARKED: Marks = Marks {
-    tcp: (0, 0),
-    udp: (0, 0),
-};
+const MARKED: Marks = Marks { tcp: (2, 0x20), udp: (2, 0x20) };
+const UNMARKED: Marks = Marks { tcp: (0, 0), udp: (0, 0) };
 
 /// Leading fields of union bpf_attr for BPF_PROG_QUERY.
 #[repr(C)]
@@ -216,19 +186,10 @@ struct ProgQueryAttr {
 fn prog_query(cgroup: &Path, attach_type: u32) -> u32 {
     use std::os::fd::AsRawFd;
     let f = std::fs::File::open(cgroup).unwrap();
-    let mut attr = ProgQueryAttr {
-        target_fd: f.as_raw_fd() as u32,
-        attach_type,
-        ..Default::default()
-    };
+    let mut attr = ProgQueryAttr { target_fd: f.as_raw_fd() as u32, attach_type, ..Default::default() };
     // SAFETY: `attr` is a valid, zero-padded prefix of union bpf_attr. prog_ids is 0, so the kernel only writes prog_cnt.
     let rc = unsafe {
-        libc::syscall(
-            libc::SYS_bpf,
-            16,
-            &mut attr as *mut ProgQueryAttr,
-            std::mem::size_of::<ProgQueryAttr>(),
-        )
+        libc::syscall(libc::SYS_bpf, 16, &mut attr as *mut ProgQueryAttr, std::mem::size_of::<ProgQueryAttr>())
     };
     assert_eq!(rc, 0, "BPF_PROG_QUERY: {}", std::io::Error::last_os_error());
     attr.prog_cnt
@@ -238,15 +199,7 @@ fn getsockopt(fd: i32, level: i32, opt: i32) -> i32 {
     let mut v: libc::c_int = -1;
     let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
     // SAFETY: `v` and `len` are valid for writes and `len` is the size of `v`.
-    let rc = unsafe {
-        libc::getsockopt(
-            fd,
-            level,
-            opt,
-            (&mut v as *mut libc::c_int).cast(),
-            &mut len,
-        )
-    };
+    let rc = unsafe { libc::getsockopt(fd, level, opt, (&mut v as *mut libc::c_int).cast(), &mut len) };
     assert_eq!(rc, 0, "getsockopt: {}", std::io::Error::last_os_error());
     v
 }
@@ -262,12 +215,8 @@ fn marks_helper() {
     let tcp = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
     let udp = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
     udp.send_to(b"x", listener.local_addr().unwrap()).unwrap();
-    let m = |fd: i32| {
-        (
-            getsockopt(fd, libc::SOL_SOCKET, libc::SO_PRIORITY),
-            getsockopt(fd, libc::IPPROTO_IP, libc::IP_TOS),
-        )
-    };
+    let m =
+        |fd: i32| (getsockopt(fd, libc::SOL_SOCKET, libc::SO_PRIORITY), getsockopt(fd, libc::IPPROTO_IP, libc::IP_TOS));
     let (t, u) = (m(tcp.as_raw_fd()), m(udp.as_raw_fd()));
     println!("MARKS {} {} {} {}", t.0, t.1, u.0, u.1);
 }
@@ -280,10 +229,7 @@ fn setup_marks_netnice_cgroups_and_teardown_removes_all() {
     assert_eq!(sb.pins(), HOOKS.len());
     assert_eq!(sb.attached(), [1; 7]);
     let mode = std::fs::metadata(sb.state_file()).unwrap();
-    assert_eq!(
-        std::os::unix::fs::PermissionsExt::mode(&mode.permissions()) & 0o777,
-        0o644
-    );
+    assert_eq!(std::os::unix::fs::PermissionsExt::mode(&mode.permissions()) & 0o777, 0o644);
 
     assert_eq!(sb.marks("netnice-1-a.scope"), MARKED);
     assert_eq!(sb.marks("netnice.slice/deep/deeper"), MARKED);
@@ -322,20 +268,14 @@ fn check_reads_the_state_file() {
 
     let st = std::fs::read_to_string(sb.state_file()).unwrap();
     let old = st.lines().find(|l| l.starts_with("boot_id=")).unwrap();
-    std::fs::write(
-        sb.state_file(),
-        st.replace(old, "boot_id=00000000-0000-0000-0000-000000000000"),
-    )
-    .unwrap();
+    std::fs::write(sb.state_file(), st.replace(old, "boot_id=00000000-0000-0000-0000-000000000000")).unwrap();
     assert!(check(&sb).contains("before the last reboot"));
 }
 
 #[test]
 fn run_reports_missing_command_as_127() {
     require_kernel!();
-    if !std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-        .any(|d| d.join("systemd-run").exists())
-    {
+    if !std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).any(|d| d.join("systemd-run").exists()) {
         println!("skipped: no systemd-run");
         return;
     }
@@ -347,12 +287,7 @@ fn run_reports_missing_command_as_127() {
         .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent")
         .output()
         .unwrap();
-    assert_eq!(
-        out.status.code(),
-        Some(127),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert_eq!(out.status.code(), Some(127), "{}", String::from_utf8_lossy(&out.stderr));
 }
 
 #[test]
@@ -368,15 +303,9 @@ fn setup_rejects_missing_interface_before_any_change() {
 
 #[test]
 fn check_reports_missing_interface() {
-    let out = Command::new(BIN)
-        .args(["check", "--interface", "netnice-nope0"])
-        .output()
-        .unwrap();
+    let out = Command::new(BIN).args(["check", "--interface", "netnice-nope0"]).output().unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        text.contains("interface netnice-nope0 does not exist"),
-        "{text}"
-    );
+    assert!(text.contains("interface netnice-nope0 does not exist"), "{text}");
     assert!(text.contains("Use one of:"), "{text}");
 }
 
@@ -386,16 +315,10 @@ fn setup_without_root_suggests_sudo() {
         println!("skipped: needs a user without root and the ebpf feature");
         return;
     }
-    let out = Command::new(BIN)
-        .args(["setup", "--interface", "eth0", "--qdisc", "prio"])
-        .output()
-        .unwrap();
+    let out = Command::new(BIN).args(["setup", "--interface", "eth0", "--qdisc", "prio"]).output().unwrap();
     assert!(!out.status.success());
     let text = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        text.contains("sudo") && text.contains("setup --interface eth0 --qdisc prio"),
-        "{text}"
-    );
+    assert!(text.contains("sudo") && text.contains("setup --interface eth0 --qdisc prio"), "{text}");
 }
 
 #[test]
