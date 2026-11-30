@@ -119,8 +119,10 @@ netnice -vv -- apt-get download foo           <span class="c"># show debug messa
     fails, 126 if the command cannot run, and 127 if the command does not exist.</p>
 
   <h2 id="effect">Where the lower priority has an effect</h2>
-  <p>A mark has an effect only where packets wait in a queue, and only if the queueing
-    discipline (qdisc) of that queue sorts by the mark:</p>
+  <p>The goal is to protect your own interactive traffic, such as a video stream or a call,
+    from your own bulk traffic, such as a backup. A mark has an effect only where packets
+    wait in a queue, and only if the queueing discipline (qdisc) of that queue sorts by
+    the mark:</p>
   <div class="table-wrap">
     <table>
       <thead>
@@ -134,12 +136,28 @@ netnice -vv -- apt-get download foo           <span class="c"># show debug messa
       </tbody>
     </table>
   </div>
+
+  <h3 id="shaping">Wired links: shape the upload on your host</h3>
+  <p>The queue forms at the slowest link. A wired network card (1&nbsp;Gbit/s) is usually
+    much faster than your internet uplink (for example 40&nbsp;Mbit/s upload), so the queue
+    forms in your router or modem, which ignores the marks. cake on your host then never
+    has a backlog and has nothing to sort. Your backup fills the buffer of the router, the
+    requests and ACKs of your video stream wait behind it, and the video stalls.</p>
+  <p>To move the queue to your host, shape the interface to slightly less than your uplink.
+    Measure your upload rate with a speed test while nothing else uses the network, and use
+    90 to 95 percent of it. If you measured 40&nbsp;Mbit/s:</p>
+<pre><code>ip route get 1.1.1.1                                     <span class="c"># "dev eth0" is your uplink interface</span>
+sudo netnice setup --interface eth0 --bandwidth 37mbit   <span class="c"># cake bandwidth 37mbit diffserv4</span>
+netnice check --interface eth0                           <span class="c"># shows the bandwidth of cake</span></code></pre>
+  <p>Now cake on <code>eth0</code> sends the requests and ACKs of the video stream first,
+    and the backup uses the rest. Add <code>--persist</code> to keep the setting after a
+    reboot. Without <code>--bandwidth</code>, <code>netnice setup</code> and
+    <code>netnice check</code> warn you that the marks probably have no effect.</p>
   <div class="note">
-    <p>Usually the queue forms at the slowest link, which is often your router or modem.
-      Most routers and internet providers ignore the marks. Install cake on your own
-      upstream link (<code>sudo netnice setup --interface eth0</code> installs cake on
-      <code>eth0</code>), or cap the bandwidth with <code>--down-limit</code> and
-      <code>--up-limit</code>.</p>
+    <p>Wi-Fi needs no shaping if the Wi-Fi link is the slowest link: the driver already
+      queues each WMM access category on your host. netnice does not shape downloads,
+      because incoming packets carry the DSCP of the remote sender, not CS1. To slow down
+      a download, use <code>--down-limit</code>.</p>
   </div>
 
   <h2 id="docs">Documentation</h2>

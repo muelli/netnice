@@ -20,10 +20,20 @@ pub fn setup_cli_args(args: &SetupArgs) -> Vec<String> {
             Qdisc::None => "none",
         };
         v.extend(["--interface".into(), iface.clone(), "--qdisc".into(), q.into()]);
+        if let Some(rate) = args.bandwidth {
+            v.extend(["--bandwidth".into(), rate.to_string()]);
+        }
     }
     if args.persist {
         v.push("--persist".into());
     }
+    v
+}
+
+/// Arguments of ExecStart= in the boot unit. The unit itself must not run with --persist.
+pub fn unit_cli_args(args: &SetupArgs) -> Vec<String> {
+    let mut v = setup_cli_args(args);
+    v.retain(|a| a != "--persist");
     v
 }
 
@@ -105,21 +115,24 @@ pub fn setup(args: &SetupArgs) -> Result<()> {
         bpf_dir,
         programs: programs.iter().map(|p| p.to_string()).collect(),
         interface: None,
+        bandwidth: None,
     };
     // Write the state before the qdisc step, so that the hook is usable if that step fails.
     let state_path = ebpf::state_file();
     write_state(&state_path, &state)?;
+    let mut warning = None;
     if let Some(iface) = &args.interface {
-        if let Some(desc) = qdisc::install(iface, args.qdisc)? {
+        if let Some(desc) = qdisc::install(iface, args.qdisc, args.bandwidth)? {
             summary.push(format!("Qdisc on {iface}: {desc}"));
             state.interface = Some(iface.clone());
+            state.bandwidth = args.bandwidth;
             write_state(&state_path, &state)?;
+            warning = qdisc::shaping_warning(iface, args.qdisc, args.bandwidth);
         }
     }
 
     if args.persist {
-        let mut unit_args = setup_cli_args(args);
-        unit_args.retain(|a| a != "--persist");
+        let unit_args = unit_cli_args(args);
         let iface = args.interface.clone().filter(|_| args.qdisc != Qdisc::None);
         let stop = teardown_cli_args(&TeardownArgs { interface: iface.clone() });
         summary.push(unit::install(&unit_args, &stop, iface.as_deref())?);
@@ -132,6 +145,9 @@ pub fn setup(args: &SetupArgs) -> Result<()> {
     println!();
     println!("Now run: netnice -- <command>");
     println!("Verify:  netnice check");
+    if let Some(w) = warning {
+        log::warn!("{w}");
+    }
     Ok(())
 }
 
@@ -212,9 +228,29 @@ mod tests {
         assert_eq!(setup_cli_args(&a), ["setup", "--interface", "eth0", "--qdisc", "cake", "--persist"]);
         let a = setup_args(&["netnice", "setup", "-i", "eth0", "--qdisc", "prio"]);
         assert_eq!(setup_cli_args(&a), ["setup", "--interface", "eth0", "--qdisc", "prio"]);
+        let a = setup_args(&["netnice", "setup", "--persist", "-i", "eth0", "--bandwidth", "37Mbit/s"]);
+        let want = ["setup", "--interface", "eth0", "--qdisc", "cake", "--bandwidth", "37mbit", "--persist"];
+        assert_eq!(setup_cli_args(&a), want);
+        let a = setup_args(&["netnice", "setup", "-i", "eth0", "--bandwidth", "1234567bit"]);
+        assert_eq!(setup_cli_args(&a)[5..], ["--bandwidth", "1234567bit"]);
+        let words = setup_cli_args(&a);
+        let again = setup_args(&std::iter::once("netnice").chain(words.iter().map(String::as_str)).collect::<Vec<_>>());
+        assert_eq!(again.bandwidth, a.bandwidth);
         assert_eq!(setup_cli_args(&setup_args(&["netnice", "setup"])), ["setup"]);
         let t = TeardownArgs { interface: Some("wlan0".into()) };
         assert_eq!(teardown_cli_args(&t), ["teardown", "--interface", "wlan0"]);
+    }
+
+    #[test]
+    fn unit_keeps_bandwidth() {
+        let a = setup_args(&["netnice", "setup", "-i", "eth0", "--bandwidth", "37mbit", "--persist"]);
+        let stop = teardown_cli_args(&TeardownArgs { interface: Some("eth0".into()) });
+        let text = unit::unit_text(Path::new("/usr/bin/netnice"), &unit_cli_args(&a), &stop, Some("eth0"));
+        assert!(
+            text.contains("\nExecStart=/usr/bin/netnice setup --interface eth0 --qdisc cake --bandwidth 37mbit\n"),
+            "{text}"
+        );
+        assert!(text.contains("\nExecStop=/usr/bin/netnice teardown --interface eth0\n"), "{text}");
     }
 
     #[test]

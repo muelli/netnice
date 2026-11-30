@@ -3,7 +3,7 @@
 
 use std::ffi::OsString;
 
-use clap::{Args, Parser, Subcommand, ValueEnum};
+use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use clap_complete::Shell;
 
 use crate::rate::Rate;
@@ -15,6 +15,10 @@ ionice(1) does for disk I/O.
 netnice marks the sockets of COMMAND and of all its child processes as bulk traffic: \
 SO_PRIORITY 2 (TC_PRIO_BULK) and DSCP CS1. Queueing disciplines such as cake and prio, \
 and Wi-Fi (WMM background queue), then send this traffic after other traffic. \
+Thus your backup does not stall your video stream.
+
+On a wired link, the queue usually forms in the router, which ignores the marks. \
+`netnice setup --interface IFACE --bandwidth RATE` moves the queue to this host. \
 With --down-limit or --up-limit, netnice also caps the bandwidth of COMMAND.";
 
 /// Backend descriptions for --help and the man page.
@@ -31,7 +35,10 @@ pub const EXAMPLES: &[(&str, &str)] = &[
     ("Download with at most 5 Mbit/s", "netnice --down-limit 5mbit -- curl -O URL"),
     ("Select the backend", "netnice --backend seccomp -- git fetch"),
     ("Show which backends work here", "netnice check --interface eth0"),
-    ("Install the eBPF hook and a cake qdisc", "sudo netnice setup --interface eth0 --persist"),
+    (
+        "Install the eBPF hook, and cake that shapes eth0 to 37 Mbit/s (upload measured 40 Mbit/s)",
+        "sudo netnice setup --interface eth0 --bandwidth 37mbit --persist",
+    ),
 ];
 
 fn after_long_help() -> String {
@@ -73,6 +80,33 @@ pub struct Cli {
     /// Show errors only
     #[arg(short, long, global = true, conflicts_with = "verbose")]
     pub quiet: bool,
+}
+
+impl Cli {
+    /// Parse the command line. Exit with a usage error, as clap does.
+    pub fn parse_checked() -> Cli {
+        Cli::parse().check().unwrap_or_else(|e| e.exit())
+    }
+
+    /// Reject combinations that the clap attributes cannot express.
+    pub fn check(self) -> Result<Cli, clap::Error> {
+        if let Some(Sub::Setup(a)) = &self.subcommand {
+            if a.bandwidth.is_some() && a.qdisc != Qdisc::Cake {
+                let name = a.qdisc.to_possible_value().map(|v| v.get_name().to_string()).unwrap_or_default();
+                let mut cmd = Cli::command();
+                cmd.build();
+                let setup = cmd.find_subcommand_mut("setup").expect("setup subcommand");
+                return Err(setup.error(
+                    clap::error::ErrorKind::ArgumentConflict,
+                    format!(
+                        "--bandwidth works only with --qdisc cake, not with --qdisc {name}\n\n  \
+                         tip: remove --qdisc {name}. cake is the default, and only cake can shape"
+                    ),
+                ));
+            }
+        }
+        Ok(self)
+    }
 }
 
 #[derive(Debug, Clone, Args)]
@@ -161,9 +195,9 @@ pub struct CheckArgs {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum Qdisc {
-    /// cake with diffserv4. CS1 goes to the bulk tin
+    /// cake with diffserv4. CS1 goes to the bulk tin. Can shape with --bandwidth
     Cake,
-    /// prio. SO_PRIORITY 2 goes to the lowest band
+    /// prio. SO_PRIORITY 2 goes to the lowest band. Cannot shape
     Prio,
     /// Do not change the qdisc
     None,
@@ -178,6 +212,11 @@ pub struct SetupArgs {
     /// Qdisc to install on --interface
     #[arg(long, value_enum, default_value_t = Qdisc::Cake, requires = "interface")]
     pub qdisc: Qdisc,
+
+    /// Shape the upload of --interface to RATE, so that the queue forms here and not in the router.
+    /// Use 90 to 95 percent of your measured upload rate, for example 37mbit for 40 Mbit/s (cake only)
+    #[arg(long, value_name = "RATE", requires = "interface")]
+    pub bandwidth: Option<Rate>,
 
     /// Also install a systemd unit that runs `netnice setup` at boot
     #[arg(long)]
@@ -194,7 +233,6 @@ pub struct TeardownArgs {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use clap::CommandFactory;
 
     fn parse(args: &[&str]) -> Cli {
         Cli::try_parse_from(args).unwrap()
@@ -237,6 +275,37 @@ mod tests {
     fn command_is_required() {
         assert!(Cli::try_parse_from(["netnice"]).is_err());
         assert!(Cli::try_parse_from(["netnice", "--down-limit", "1mbit"]).is_err());
+    }
+
+    fn setup(args: &[&str]) -> Result<SetupArgs, clap::Error> {
+        match Cli::try_parse_from(args)?.check()?.subcommand {
+            Some(Sub::Setup(a)) => Ok(a),
+            other => panic!("not setup: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn setup_takes_bandwidth_with_cake() {
+        let a = setup(&["netnice", "setup", "-i", "eth0", "--bandwidth", "37mbit"]).unwrap();
+        assert_eq!(a.qdisc, Qdisc::Cake);
+        assert_eq!(a.bandwidth, Some("37mbit".parse().unwrap()));
+        let a = setup(&["netnice", "setup", "-i", "eth0", "--qdisc", "cake", "--bandwidth", "2MB/s"]).unwrap();
+        assert_eq!(a.bandwidth.unwrap().bits_per_sec, 16_000_000);
+        assert_eq!(setup(&["netnice", "setup", "-i", "eth0"]).unwrap().bandwidth, None);
+    }
+
+    #[test]
+    fn setup_rejects_bad_bandwidth() {
+        for qdisc in ["prio", "none"] {
+            let e = setup(&["netnice", "setup", "-i", "eth0", "--qdisc", qdisc, "--bandwidth", "37mbit"]).unwrap_err();
+            assert_eq!(e.kind(), clap::error::ErrorKind::ArgumentConflict);
+            let text = e.to_string();
+            assert!(text.contains(&format!("not with --qdisc {qdisc}")), "{text}");
+            assert!(text.contains("tip: remove --qdisc"), "{text}");
+        }
+        let e = setup(&["netnice", "setup", "--bandwidth", "37mbit"]).unwrap_err();
+        assert_eq!(e.kind(), clap::error::ErrorKind::MissingRequiredArgument);
+        assert!(setup(&["netnice", "setup", "-i", "eth0", "--bandwidth", "fast"]).is_err());
     }
 
     #[test]

@@ -32,9 +32,23 @@ const SECTIONS: &[(&str, &str)] = &[
     ),
     (
         "NOTES",
-        "The marks only have an effect where a queue honors them: cake with diffserv4 \
-         (CS1 goes to the bulk tin), prio (priority 2 goes to the lowest band), and Wi\\-Fi \
-         (WMM background queue). Most routers ignore DSCP from clients.\n\
+        "Use netnice to protect your own interactive traffic, such as a video stream or a call, \
+         from your own bulk traffic, such as a backup. The marks only have an effect where packets \
+         wait in a queue that honors them: cake with diffserv4 (CS1 goes to the bulk tin), prio \
+         (priority 2 goes to the lowest band), and Wi\\-Fi (WMM background queue). Most routers \
+         ignore DSCP from clients.\n\
+         A wired interface is usually faster than the internet uplink. Then the queue forms in \
+         the router or modem, not on this host, and cake on this host has nothing to sort. The \
+         backup fills the buffer of the router, and the requests and ACKs of the video stream \
+         wait behind it. To move the queue to this host, measure your upload rate and shape the \
+         interface to 90 to 95 percent of it. For example, if you measured 40 Mbit/s:\n\
+         \tsudo netnice setup \\-\\-interface eth0 \\-\\-bandwidth 37mbit\n\
+         Then cake on eth0 sends the packets of the video stream before the bulk traffic. \
+         netnice check \\-\\-interface eth0 shows if eth0 has a qdisc that shapes. Wi\\-Fi \
+         needs no shaping if it is the slowest link, because the driver queues each WMM access \
+         category separately.\n\
+         netnice does not shape the download direction. Incoming packets carry the DSCP of the \
+         remote sender, not CS1. To slow down a download, use \\-\\-down\\-limit.\n\
          The seccomp backend sets no_new_privs, so set\\-user\\-ID programs such as sudo \
          do not get privileges below netnice. Sockets that io_uring makes are not marked, \
          unless you use \\-\\-block\\-io\\-uring.\n\

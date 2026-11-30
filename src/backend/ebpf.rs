@@ -15,6 +15,7 @@ use super::{Finding, Probe};
 use crate::cli::{BackendKind, RunArgs};
 use crate::error::{Error, Result};
 use crate::exec;
+use crate::rate::Rate;
 
 /// World-readable record of the installed hook. bpffs is often mode 0700, so users cannot see the pins.
 pub const STATE_FILE: &str = "/run/netnice/ebpf";
@@ -55,6 +56,8 @@ pub struct State {
     pub programs: Vec<String>,
     /// The interface that got a qdisc, so that teardown can remind the user.
     pub interface: Option<String>,
+    /// The shaping rate of the cake qdisc on `interface`.
+    pub bandwidth: Option<Rate>,
 }
 
 impl State {
@@ -69,6 +72,7 @@ impl State {
             self.bpf_dir.display(),
             self.programs.join(" ")
         ) + &self.interface.as_ref().map_or(String::new(), |i| format!("interface={i}\n"))
+            + &self.bandwidth.map_or(String::new(), |b| format!("bandwidth={b}\n"))
     }
 
     pub fn parse(text: &str) -> std::result::Result<State, String> {
@@ -79,6 +83,7 @@ impl State {
             bpf_dir: PathBuf::new(),
             programs: Vec::new(),
             interface: None,
+            bandwidth: None,
         };
         for line in text.lines().map(str::trim) {
             if line.is_empty() || line.starts_with('#') {
@@ -94,6 +99,7 @@ impl State {
                 "bpf_dir" => st.bpf_dir = value.into(),
                 "programs" => st.programs = value.split_whitespace().map(String::from).collect(),
                 "interface" => st.interface = Some(value.to_string()),
+                "bandwidth" => st.bandwidth = Some(value.parse().map_err(|e| format!("bad bandwidth: {e}"))?),
                 // Ignore keys from newer versions.
                 _ => log::trace!("state file: unknown key {key}"),
             }
@@ -337,13 +343,21 @@ mod tests {
             bpf_dir: "/sys/fs/bpf/netnice".into(),
             programs: vec!["sock_create".into(), "connect4".into()],
             interface: Some("eth0".into()),
+            bandwidth: Some("37mbit".parse().unwrap()),
         }
     }
 
     #[test]
     fn state_round_trip() {
         let st = sample();
+        assert!(st.render().contains("\nbandwidth=37mbit\n"));
         assert_eq!(State::parse(&st.render()).unwrap(), st);
+        let odd = State { bandwidth: Some("1234567bit".parse().unwrap()), ..sample() };
+        assert_eq!(State::parse(&odd.render()).unwrap(), odd);
+        let plain = State { interface: None, bandwidth: None, ..sample() };
+        assert!(!plain.render().contains("bandwidth"));
+        assert_eq!(State::parse(&plain.render()).unwrap(), plain);
+        assert!(State::parse(&sample().render().replace("37mbit", "fast")).is_err());
     }
 
     #[test]

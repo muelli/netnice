@@ -157,7 +157,7 @@ mod tests {
         let s = |v: &[&str]| v.iter().map(|w| w.to_string()).collect::<Vec<_>>();
         let text = unit_text(
             Path::new("/usr/local/bin/netnice"),
-            &s(&["setup", "--interface", "eth0", "--qdisc", "cake"]),
+            &s(&["setup", "--interface", "eth0", "--qdisc", "cake", "--bandwidth", "37mbit"]),
             &s(&["teardown", "--interface", "eth0"]),
             Some("eth0"),
         );
@@ -165,7 +165,7 @@ mod tests {
             "Type=oneshot\n",
             "RemainAfterExit=yes\n",
             "Environment=NETNICE_FROM_UNIT=1\n",
-            "ExecStart=/usr/local/bin/netnice setup --interface eth0 --qdisc cake\n",
+            "ExecStart=/usr/local/bin/netnice setup --interface eth0 --qdisc cake --bandwidth 37mbit\n",
             "ExecStop=/usr/local/bin/netnice teardown --interface eth0\n",
             "After=sys-subsystem-net-devices-eth0.device\n",
             "WantedBy=multi-user.target\n",

@@ -12,13 +12,13 @@ mod rate;
 mod select;
 mod setup;
 
-use clap::{CommandFactory, Parser};
+use clap::CommandFactory;
 
 use crate::cli::{Cli, RunArgs, Sub};
 use crate::error::{EXIT_NOT_FOUND, Error, Result};
 
 fn main() {
-    let cli = Cli::parse();
+    let cli = Cli::parse_checked();
     logging::init(cli.verbose, cli.quiet);
     let result = match cli.subcommand {
         Some(Sub::Check(a)) => check::run(&a),

@@ -54,15 +54,49 @@ sudo netnice teardown --interface eth0          # remove the hook and the root q
 
 ## Where the priority has an effect
 
-The marks have an effect only where a queue forms and a qdisc sorts by them:
+The goal is to protect your own interactive traffic, such as a video stream or a
+call, from your own bulk traffic, such as a backup. The marks have an effect only
+where packets wait in a queue, and only if the qdisc of that queue sorts by them:
 
 - **cake** with `diffserv4` (or `diffserv3`/`diffserv8`) puts CS1 into the bulk tin.
 - **prio** puts `SO_PRIORITY` 2 into the lowest band.
 - **Wi-Fi** (WMM) sends CS1 in the background access category.
 - The default `fq_codel` and most routers on the internet ignore the marks.
 
-To lower the priority on a link where your router keeps the queue, use
-`--down-limit` and `--up-limit` (netns backend) to cap the bandwidth instead.
+### Wired links: shape the upload on this host
+
+A wired interface (1 Gbit/s) is usually much faster than the internet uplink
+(for example 40 Mbit/s upload). Then the queue forms in your router or modem,
+not on your host. cake on your host never has a backlog, so it has nothing to
+sort. The backup fills the buffer of the router, and the requests and ACKs of
+your video stream wait behind it. The video stalls.
+
+To move the queue to your host, shape the interface to slightly less than your
+uplink. Measure your upload rate with a speed test while nothing else uses the
+network, and use 90 to 95 percent of it. If you measured 40 Mbit/s:
+
+```sh
+ip route get 1.1.1.1                                    # "dev eth0" is your uplink interface
+sudo netnice setup --interface eth0 --bandwidth 37mbit  # cake bandwidth 37mbit diffserv4
+netnice check --interface eth0                          # shows the bandwidth of cake
+tc -s qdisc show dev eth0                               # the Bulk column counts netnice traffic
+```
+
+Now cake on `eth0` sends the video stream's requests and ACKs first, and the
+backup fills the gaps. Add `--persist` to keep the setting after a reboot. If the
+rate is too high, the queue stays in the router; if it is too low, you waste a
+little bandwidth. Without `--bandwidth`, `netnice setup` and `netnice check`
+warn you about this. Without root, you can cap the backup with `--up-limit`
+(netns backend) instead.
+
+Wi-Fi needs no shaping when the Wi-Fi link is the slowest link: the driver
+already queues each WMM access category on your host.
+
+### Downloads
+
+netnice does not shape the download direction. Incoming packets carry the DSCP
+of the remote sender, not CS1, so a qdisc on your host cannot tell them apart.
+To keep a download from filling your downlink, cap it with `--down-limit`.
 
 ## Bandwidth limits
 
