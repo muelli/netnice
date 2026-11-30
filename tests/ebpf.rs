@@ -109,6 +109,17 @@ impl Sandbox {
     }
 
     /// Number of programs attached to the sandbox cgroup, per hook.
+    /// Wait up to 2 s for `want`: the kernel can release a replaced link after setup returns.
+    fn wait_attached(&self, want: [u32; 7]) -> Vec<u32> {
+        for _ in 0..40 {
+            if self.attached() == want {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        self.attached()
+    }
+
     fn attached(&self) -> Vec<u32> {
         HOOKS.iter().map(|(_, t)| prog_query(&self.cgroup, *t)).collect()
     }
@@ -238,7 +249,7 @@ fn setup_marks_netnice_cgroups_and_teardown_removes_all() {
     // A second setup replaces the links. It must not add a second set.
     assert!(sb.run(&["setup"]).status.success());
     assert_eq!(sb.pins(), HOOKS.len());
-    assert_eq!(sb.attached(), [1; 7]);
+    assert_eq!(sb.wait_attached([1; 7]), [1; 7]);
     assert_eq!(sb.marks("netnice-1-a.scope"), MARKED);
 
     let out = sb.run(&["teardown"]);
@@ -246,7 +257,7 @@ fn setup_marks_netnice_cgroups_and_teardown_removes_all() {
     assert!(String::from_utf8_lossy(&out.stdout).contains("Removed the eBPF hook"));
     assert!(!sb.bpf_dir.exists());
     assert!(!sb.state_file().exists());
-    assert_eq!(sb.attached(), [0; 7]);
+    assert_eq!(sb.wait_attached([0; 7]), [0; 7]);
     assert_eq!(sb.marks("netnice-1-a.scope"), UNMARKED);
 
     let out = sb.run(&["teardown"]);
