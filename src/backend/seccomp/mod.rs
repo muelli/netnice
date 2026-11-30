@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The seccomp backend. A seccomp filter sends each socket(AF_INET or AF_INET6) of COMMAND
 //! to netnice. netnice makes the socket, marks it, and puts it into the fd table of COMMAND.
+//! The kernel does not tell the supervisor the fd of a socket(2) that it lets continue,
+//! so netnice does not use pidfd_getfd on the result. SECCOMP_IOCTL_NOTIF_ADDFD installs it.
+//! The child sends the listener with SCM_RIGHTS: Command::spawn blocks until exec,
+//! so a pidfd_getfd handshake would need a second thread.
 //!
 //! Limits: io_uring IORING_OP_SOCKET bypasses the filter; use --block-io-uring to prevent it.
 //! 32-bit compat processes (i386 on x86_64, arm on aarch64) are not supervised.
@@ -207,10 +211,7 @@ fn kill_and_reap(pid: libc::pid_t) {
     let _ = exec::wait_pid(pid);
 }
 
-// Hand-off of the listener fd. The child sends a message [STEP, errno] over a socket pair.
-// With STEP_OK, the listener comes with SCM_RIGHTS. The kernel keeps the file in the message,
-// so the child can exec at once. Command::spawn waits for exec, so a handshake with
-// pidfd_getfd would need a second thread. SCM_RIGHTS also works when Yama blocks pidfd_getfd.
+// The child sends [STEP, errno]. STEP_OK carries the listener with SCM_RIGHTS, not pidfd_getfd.
 const STEP_OK: c_int = 0;
 
 #[repr(C, align(8))]
