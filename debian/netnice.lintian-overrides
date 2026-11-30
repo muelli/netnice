@@ -1,3 +1,4 @@
-# The binary is a static PIE on purpose, so one package works on every release.
-# Lintian sees the PIE as a shared library without libc.
+# The binary is static on purpose, so one package works on every release.
+# On amd64 it is a static PIE, which lintian sees as a shared library without libc.
 netnice: shared-library-lacks-prerequisites [usr/bin/netnice]
+netnice: statically-linked-binary [usr/bin/netnice]
