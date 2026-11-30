@@ -1,0 +1,35 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!-- The pages workflow replaces the @MAN@ line with the output of mandoc. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>netnice(1) man page</title>
+<meta name="color-scheme" content="light dark">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="site">
+  <a class="name" href="./">netnice</a>
+  <nav aria-label="Sections">
+    <ul>
+      <li><a href="./">Overview</a></li>
+      <li><a href="netnice.1">Download netnice.1</a></li>
+      <li><a href="https://github.com/muelli/netnice">Source</a></li>
+    </ul>
+  </nav>
+</header>
+
+<main id="main" class="man">
+@MAN@
+</main>
+
+<footer class="site">
+  <p>Made from <code>netnice manpage</code> with mandoc. netnice is free software under the
+    <a href="https://www.gnu.org/licenses/agpl-3.0.html">GNU AGPL, version 3 or later</a>.</p>
+</footer>
+</body>
+</html>

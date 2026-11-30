@@ -1,0 +1,164 @@
+# netnice
+
+`netnice` runs a command with lower network priority, like `nice` does for CPU
+time and `ionice` does for disk I/O. It marks the sockets of the command and of
+all its child processes as bulk traffic (`SO_PRIORITY` 2 and DSCP CS1). A
+queueing discipline that honors these marks, such as cake with diffserv4, prio,
+or the Wi-Fi WMM background queue, then sends this traffic after your other
+traffic. netnice can also cap the bandwidth of a command. Linux only.
+
+Website and man page: <https://muelli.github.io/netnice/>
+
+## Quick start
+
+```sh
+netnice check                                  # show which backends work here
+netnice -- rsync -a ~/photos backup:photos     # upload a backup as bulk traffic
+netnice --down-limit 5mbit -- curl -O URL      # download at most 5 Mbit/s
+netnice --backend seccomp -- git fetch         # select a backend
+```
+
+Use `--` before the command if the command has options of its own, or if its
+name is the same as a netnice subcommand.
+
+## Backends
+
+| Backend   | Needs                                                  | How it works |
+|-----------|--------------------------------------------------------|--------------|
+| `ebpf`    | `sudo netnice setup` once, systemd user session        | Runs the command in a transient systemd user scope (`systemd-run --user --scope`). A cgroup eBPF program marks every socket in that cgroup. |
+| `seccomp` | Linux 5.9 or later, no setup                           | Intercepts `socket(2)` with seccomp user notification and marks each new socket. Use `--block-io-uring` if the command opens sockets through io_uring. |
+| `netns`   | `pasta` (package `passt`) or `slirp4netns`, unprivileged user namespaces | Runs the command in a rootless user and network namespace. The only backend that supports `--down-limit` and `--up-limit`. |
+
+`--backend auto` (the default, or `NETNICE_BACKEND`) selects a backend in this order:
+
+1. With `--down-limit` or `--up-limit`: `netns`.
+2. `ebpf`, if `netnice setup` installed the hook.
+3. `seccomp`, if the kernel permits seccomp user notification.
+4. `netns`. Without a limit, this backend does not lower the priority.
+
+`netnice check` shows each backend as ready or not ready, tells you why, and
+shows what `auto` selects. Add `--interface IFACE` to also check the qdisc of
+an interface. It exits with status 0 if a backend works, else 1.
+
+## Setup and teardown (ebpf backend)
+
+```sh
+sudo netnice setup                              # install the eBPF hook
+sudo netnice setup --interface eth0             # also install cake (diffserv4) on eth0
+sudo netnice setup --interface eth0 --qdisc prio
+sudo netnice setup --persist                    # also run setup at boot (systemd unit)
+sudo netnice teardown --interface eth0          # remove the hook and the root qdisc of eth0
+```
+
+`--qdisc` is `cake` (default), `prio`, or `none`, and needs `--interface`.
+
+## Where the priority has an effect
+
+The marks have an effect only where a queue forms and a qdisc sorts by them:
+
+- **cake** with `diffserv4` (or `diffserv3`/`diffserv8`) puts CS1 into the bulk tin.
+- **prio** puts `SO_PRIORITY` 2 into the lowest band.
+- **Wi-Fi** (WMM) sends CS1 in the background access category.
+- The default `fq_codel` and most routers on the internet ignore the marks.
+
+To lower the priority on a link where your router keeps the queue, use
+`--down-limit` and `--up-limit` (netns backend) to cap the bandwidth instead.
+
+## Bandwidth limits
+
+`--down-limit RATE` and `--up-limit RATE` cap the bandwidth of the command.
+Examples of RATE: `500kbit`, `10mbit`, `1gbit`, `2MB/s`, `512KiB/s`.
+They select the netns backend.
+
+## Exit status
+
+| Status | Meaning |
+|--------|---------|
+| 125    | netnice failed |
+| 126    | the command exists but cannot run |
+| 127    | the command was not found |
+| other  | the exit status of the command |
+
+If a signal stops the command, netnice stops itself with the same signal.
+
+## Logging
+
+netnice shows warnings and errors on stderr. `-v` adds info, `-vv` debug, and
+`-vvv` trace messages. `-q` shows errors only. `NETNICE_LOG=trace` (or `error`,
+`warn`, `info`, `debug`, `off`) overrides these options.
+
+## Shell completions and man page
+
+```sh
+netnice completions bash > ~/.local/share/bash-completion/completions/netnice
+netnice completions zsh  > ~/.zfunc/_netnice    # a directory in your $fpath
+netnice completions fish > ~/.config/fish/completions/netnice.fish
+mkdir -p ~/.local/share/man/man1 && netnice manpage > ~/.local/share/man/man1/netnice.1
+```
+
+`completions` also supports `elvish` and `powershell`. The release tarballs
+contain the man page and the bash, zsh and fish completions.
+
+## Install
+
+Static binaries for x86_64 and aarch64 are on the
+[releases page](https://github.com/muelli/netnice/releases). Verify, then unpack:
+
+```sh
+V=0.1.0 T=x86_64-unknown-linux-musl
+cosign verify-blob \
+  --bundle netnice-$V-$T.tar.gz.sigstore.json \
+  --certificate-identity-regexp '^https://github\.com/muelli/netnice/\.github/workflows/release\.yml@refs/tags/v' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  netnice-$V-$T.tar.gz
+gh attestation verify netnice-$V-$T.tar.gz --repo muelli/netnice
+tar xzf netnice-$V-$T.tar.gz
+install -m 0755 netnice-$V-$T/netnice ~/.local/bin/
+```
+
+`SHA256SUMS` has its own `.sigstore.json` bundle. Verify it the same way, then
+run `sha256sum --check --ignore-missing SHA256SUMS`.
+
+Or build from source:
+
+```sh
+cargo install --locked --git https://github.com/muelli/netnice
+```
+
+## Build
+
+You need Rust (the version in `rust-toolchain.toml`) and clang. Clang compiles
+`ebpf/netnice.bpf.c`. Set `CLANG=/path/to/clang` to select a clang.
+
+```sh
+cargo build --release --locked
+cargo build --release --locked --no-default-features   # without clang and without the ebpf backend
+cargo test --locked
+```
+
+`cargo test` also checks the project rules (`tests/style.rs`): every `.rs` and
+`.c` file starts with an SPDX license line, and no comment has more lines than
+the code it describes.
+
+## Reproducible builds
+
+The release workflow uses `scripts/build-release.sh`. Builds from the same tag
+with the same toolchain give the same tarball. The release notes show the clang
+and linker versions. To reproduce a release on Ubuntu 24.04:
+
+```sh
+git clone https://github.com/muelli/netnice && cd netnice
+git checkout v0.1.0
+sudo apt-get install clang-18
+rustup target add x86_64-unknown-linux-musl
+CLANG=clang-18 SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) \
+  scripts/build-release.sh x86_64-unknown-linux-musl
+sha256sum dist/*.tar.gz    # compare with SHA256SUMS of the release
+```
+
+## License
+
+Copyright the netnice authors. netnice is free software: you can redistribute
+it and modify it under the terms of the GNU Affero General Public License,
+version 3 or (at your option) any later version. See [LICENSE](LICENSE).
+SPDX-License-Identifier: `AGPL-3.0-or-later`.
