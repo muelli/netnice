@@ -10,7 +10,10 @@ use crate::error::{Error, Result};
 pub fn probe() -> Probe {
     Probe {
         kind: BackendKind::Seccomp,
-        findings: vec![Finding::fail("not implemented", "Wait for the implementation")],
+        findings: vec![Finding::fail(
+            "not implemented",
+            "Wait for the implementation",
+        )],
         limits: false,
     }
 }

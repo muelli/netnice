@@ -10,7 +10,10 @@ use crate::error::{Error, Result};
 pub fn probe() -> Probe {
     Probe {
         kind: BackendKind::Netns,
-        findings: vec![Finding::fail("not implemented", "Wait for the implementation")],
+        findings: vec![Finding::fail(
+            "not implemented",
+            "Wait for the implementation",
+        )],
         limits: false,
     }
 }

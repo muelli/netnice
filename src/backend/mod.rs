@@ -31,15 +31,27 @@ pub struct Finding {
 
 impl Finding {
     pub fn ok(text: impl Into<String>) -> Self {
-        Finding { status: Status::Ok, text: text.into(), hint: None }
+        Finding {
+            status: Status::Ok,
+            text: text.into(),
+            hint: None,
+        }
     }
 
     pub fn warn(text: impl Into<String>, hint: impl Into<String>) -> Self {
-        Finding { status: Status::Warn, text: text.into(), hint: Some(hint.into()) }
+        Finding {
+            status: Status::Warn,
+            text: text.into(),
+            hint: Some(hint.into()),
+        }
     }
 
     pub fn fail(text: impl Into<String>, hint: impl Into<String>) -> Self {
-        Finding { status: Status::Fail, text: text.into(), hint: Some(hint.into()) }
+        Finding {
+            status: Status::Fail,
+            text: text.into(),
+            hint: Some(hint.into()),
+        }
     }
 }
 

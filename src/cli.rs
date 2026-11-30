@@ -15,22 +15,63 @@ ionice(1) does for disk I/O.
 netnice marks the sockets of COMMAND and of all its child processes as bulk traffic: \
 SO_PRIORITY 2 (TC_PRIO_BULK) and DSCP CS1. Queueing disciplines such as cake and prio, \
 and Wi-Fi (WMM background queue), then send this traffic after other traffic. \
-With --down-limit or --up-limit, netnice also caps the bandwidth of COMMAND.
+With --down-limit or --up-limit, netnice also caps the bandwidth of COMMAND.";
 
-Backends:
-  ebpf     Needs `sudo netnice setup` once. Then runs without privileges.
-  seccomp  Needs no setup. Intercepts socket(2) with seccomp user notification.
-  netns    Needs no setup. Runs COMMAND in a network namespace with pasta(1) or
-           slirp4netns(1). Only this backend can cap bandwidth.
-  auto     Selects the first backend that works. `netnice check` shows which.";
+/// Backend descriptions for --help and the man page.
+pub const BACKENDS: &[(&str, &str)] = &[
+    (
+        "ebpf",
+        "Needs `sudo netnice setup` once. Then runs without privileges.",
+    ),
+    (
+        "seccomp",
+        "Needs no setup. Intercepts socket(2) with seccomp user notification.",
+    ),
+    (
+        "netns",
+        "Needs no setup. Uses a network namespace. Only netns can cap bandwidth.",
+    ),
+    (
+        "auto",
+        "Selects the first backend that works. `netnice check` shows which.",
+    ),
+];
 
-const EXAMPLES: &str = "\
-Examples:
-  netnice -- rsync -a ~/photos backup:photos   Upload a backup as bulk traffic
-  netnice --down-limit 5mbit -- curl -O URL    Download at most 5 Mbit/s
-  netnice --backend seccomp -- git fetch       Select the backend
-  netnice check                                Show which backends work here
-  sudo netnice setup --interface eth0          Install the eBPF hook and a cake qdisc";
+/// Examples for --help and the man page: (description, command).
+pub const EXAMPLES: &[(&str, &str)] = &[
+    (
+        "Upload a backup as bulk traffic",
+        "netnice -- rsync -a ~/photos backup:photos",
+    ),
+    (
+        "Download with at most 5 Mbit/s",
+        "netnice --down-limit 5mbit -- curl -O URL",
+    ),
+    (
+        "Select the backend",
+        "netnice --backend seccomp -- git fetch",
+    ),
+    (
+        "Show which backends work here",
+        "netnice check --interface eth0",
+    ),
+    (
+        "Install the eBPF hook and a cake qdisc",
+        "sudo netnice setup --interface eth0 --persist",
+    ),
+];
+
+fn after_long_help() -> String {
+    let mut text = String::from("Backends:\n");
+    for (name, desc) in BACKENDS {
+        text.push_str(&format!("  {name:<8} {desc}\n"));
+    }
+    text.push_str("\nExamples:\n");
+    for (desc, cmd) in EXAMPLES {
+        text.push_str(&format!("  {desc}:\n      {cmd}\n"));
+    }
+    text
+}
 
 #[derive(Debug, Parser)]
 #[command(
@@ -38,7 +79,7 @@ Examples:
     version,
     about = "Run a command with lower network priority",
     long_about = LONG_ABOUT,
-    after_long_help = EXAMPLES,
+    after_long_help = after_long_help(),
     after_help = "Use --help for backends and examples.",
     override_usage = "netnice [OPTIONS] [--] <COMMAND> [ARGS]...\n       netnice <SUBCOMMAND> [OPTIONS]",
     subcommand_value_name = "SUBCOMMAND",
@@ -129,7 +170,9 @@ pub enum Sub {
     /// Remove the eBPF hook and the qdisc that `netnice setup` installed (needs root)
     Teardown(TeardownArgs),
     /// Print a shell completion script to stdout
-    #[command(after_help = "Example: netnice completions bash > ~/.local/share/bash-completion/completions/netnice")]
+    #[command(
+        after_help = "Example: netnice completions bash > ~/.local/share/bash-completion/completions/netnice"
+    )]
     Completions {
         #[arg(value_enum)]
         shell: Shell,
@@ -210,7 +253,10 @@ mod tests {
     #[test]
     fn subcommand_is_recognized() {
         let cli = parse(&["netnice", "check", "-i", "eth0"]);
-        assert!(matches!(cli.subcommand, Some(Sub::Check(CheckArgs { interface: Some(_) }))));
+        assert!(matches!(
+            cli.subcommand,
+            Some(Sub::Check(CheckArgs { interface: Some(_) }))
+        ));
     }
 
     #[test]
