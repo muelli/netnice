@@ -25,9 +25,9 @@ steps. All commands on this page work in bash, zsh and fish.
    gpg --show-keys /etc/apt/keyrings/netnice.asc
    ```
 
-2. Compare the fingerprint with the fingerprint on the
-   [website](https://muelli.github.io/netnice/#apt). If they differ, remove
-   `/etc/apt/keyrings/netnice.asc` and stop.
+2. The fingerprint must be `1933774CD528CCF421B058BF4868815D722EB062`. The README in the source repository
+   and the [website](https://muelli.github.io/netnice/#apt) show the same
+   value. If it differs, remove `/etc/apt/keyrings/netnice.asc` and stop.
 
 3. Add the source and install the package:
 
