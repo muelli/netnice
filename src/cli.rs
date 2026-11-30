@@ -83,7 +83,6 @@ fn after_long_help() -> String {
     after_help = "Use --help for backends and examples.",
     override_usage = "netnice [OPTIONS] [--] <COMMAND> [ARGS]...\n       netnice <SUBCOMMAND> [OPTIONS]",
     subcommand_value_name = "SUBCOMMAND",
-    args_conflicts_with_subcommands = true,
     subcommand_negates_reqs = true,
     disable_help_subcommand = true
 )]
@@ -257,6 +256,13 @@ mod tests {
             cli.subcommand,
             Some(Sub::Check(CheckArgs { interface: Some(_) }))
         ));
+    }
+
+    #[test]
+    fn global_flags_before_subcommand() {
+        let cli = parse(&["netnice", "-vv", "setup"]);
+        assert!(matches!(cli.subcommand, Some(Sub::Setup(_))));
+        assert_eq!(cli.verbose, 2);
     }
 
     #[test]
