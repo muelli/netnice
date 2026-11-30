@@ -74,6 +74,22 @@ fn classify(text: &str) -> Vec<Kind> {
     kinds
 }
 
+/// Count the code lines up to the first blank line or comment at brace depth 0.
+fn described(kinds: &[Kind], lines: &[&str]) -> usize {
+    let mut depth = 0i64;
+    let mut code = 0;
+    for (kind, line) in kinds.iter().zip(lines) {
+        if *kind != Kind::Code && depth <= 0 {
+            break;
+        }
+        if *kind == Kind::Code {
+            code += 1;
+            depth += line.matches('{').count() as i64 - line.matches('}').count() as i64;
+        }
+    }
+    code
+}
+
 #[derive(Debug, PartialEq, Eq)]
 struct Violation {
     line: usize,
@@ -85,7 +101,7 @@ struct Violation {
 ///
 /// A block at the top of the file, or a block that starts with `//!`, describes
 /// all code lines below it. Another block describes the code lines that follow
-/// it directly, up to the next blank line or comment.
+/// it, up to the next blank line or comment outside braces that open there.
 fn comment_violations(text: &str) -> Vec<Violation> {
     let kinds = classify(text);
     let first: Vec<&str> = text.lines().map(str::trim_start).collect();
@@ -101,11 +117,10 @@ fn comment_violations(text: &str) -> Vec<Violation> {
             i += 1;
         }
         let header = first[start].starts_with("//!") || kinds[..start].iter().all(|k| *k == Kind::Blank);
-        let rest = kinds[i..].iter();
         let code = if header {
-            rest.filter(|k| **k == Kind::Code).count()
+            kinds[i..].iter().filter(|k| **k == Kind::Code).count()
         } else {
-            rest.take_while(|k| **k == Kind::Code).count()
+            described(&kinds[i..], &first[i..])
         };
         let comments = i - start;
         if comments > code {
@@ -199,6 +214,13 @@ mod checker {
     fn trailing_comment_is_code() {
         assert_eq!(classify("x(); // a\n"), [Kind::Code]);
         assert_eq!(check("fn f() {}\nx(); // a\ny(); // b\n"), []);
+    }
+
+    #[test]
+    fn comment_describes_whole_item() {
+        assert_eq!(check("fn f() {}\n/// a\n/// b\nfn g() {\n    x();\n\n    y();\n}\n"), []);
+        assert_eq!(check("fn f() {}\n/// a\n/// b\n/// c\nfn g() {\n    x();\n}\n\nfn h() {}\n"), []);
+        assert_eq!(check("fn f() {}\n/// a\n/// b\n/// c\n/// d\nfn g() {\n    x();\n}\n"), [(2, 4, 3)]);
     }
 
     #[test]
