@@ -1,0 +1,212 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+# Each job gets only the permissions that it needs.
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: build (${{ matrix.target }})
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          # Build each target natively, so that the build can run the binary
+          # to make the man page and the completions.
+          - target: x86_64-unknown-linux-musl
+            runner: ubuntu-24.04
+          - target: aarch64-unknown-linux-musl
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    env:
+      TARGET: ${{ matrix.target }}
+      CLANG: clang-18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check that the tag agrees with Cargo.toml
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not agree with version $version in Cargo.toml"
+            exit 1
+          fi
+      - name: Install clang
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang-18 binutils
+      - name: Install Rust (rust-toolchain.toml)
+        run: |
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+              | sh -s -- -y --no-modify-path --profile minimal --default-toolchain none
+            echo "$HOME/.cargo/bin" >>"$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup toolchain install
+          rustup target add "$TARGET"
+      - name: Build
+        run: |
+          SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+          export SOURCE_DATE_EPOCH
+          scripts/build-release.sh "$TARGET" dist
+      - name: Record the build environment
+        run: |
+          {
+            echo "target: $TARGET"
+            echo "source: $GITHUB_SHA"
+            echo "SOURCE_DATE_EPOCH: $(git log -1 --format=%ct)"
+            echo "runner image: ${ImageOS:-unknown} ${ImageVersion:-unknown}"
+            echo "rustc: $(rustc -V)"
+            echo "cargo: $(cargo -V)"
+            echo "clang: $($CLANG --version | head -n 1)"
+            echo "clang package: $(dpkg-query -W -f '${Package} ${Version}' clang-18)"
+            echo "ld: $(ld --version | head -n 1)"
+            echo "binutils package: $(dpkg-query -W -f '${Package} ${Version}' binutils)"
+            (cd dist && sha256sum ./*.tar.gz)
+          } >"dist/buildinfo-$TARGET.txt"
+          cat "dist/buildinfo-$TARGET.txt"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-${{ matrix.target }}
+          path: dist/
+          if-no-files-found: error
+
+  sign:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      # Get an OIDC token for cosign keyless signing and for the attestation.
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: dist-*
+          merge-multiple: true
+          path: dist
+      - name: Make SHA256SUMS
+        working-directory: dist
+        run: |
+          sha256sum netnice-*.tar.gz >SHA256SUMS
+          cat SHA256SUMS
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Sign with cosign (keyless)
+        working-directory: dist
+        run: |
+          for f in netnice-*.tar.gz SHA256SUMS; do
+            cosign sign-blob --yes --bundle "$f.sigstore.json" "$f"
+          done
+      - name: Attest build provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            dist/netnice-*.tar.gz
+            dist/SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    needs: sign
+    runs-on: ubuntu-24.04
+    permissions:
+      # Create the release and upload the assets.
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signed
+          path: dist
+      - name: Write release notes
+        env:
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          tag=$GITHUB_REF_NAME
+          cat >notes.md <<'EOF'
+          ## Assets
+
+          Static binaries (musl) for x86_64 and aarch64. Each tarball has the binary,
+          the man page `netnice.1`, completions for bash, zsh and fish, LICENSE and README.md.
+
+          ```
+          @SUMS@
+          ```
+
+          ## Verify
+
+          Signature (cosign keyless, Sigstore):
+
+          ```sh
+          f=netnice-@VERSION@-x86_64-unknown-linux-musl.tar.gz
+          cosign verify-blob --bundle "$f.sigstore.json" \
+            --certificate-identity '@REPO_URL@/.github/workflows/release.yml@@REF@' \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com "$f"
+          ```
+
+          To accept any release tag, use
+          `--certificate-identity-regexp '^@REPO_URL@/\.github/workflows/release\.yml@refs/tags/v'`.
+          SHA256SUMS has its own bundle. Verify it the same way, then run
+          `sha256sum --check --ignore-missing SHA256SUMS`.
+
+          Build provenance (GitHub artifact attestation):
+
+          ```sh
+          gh attestation verify "$f" --repo @REPO@
+          ```
+
+          ## Reproduce
+
+          Use Ubuntu 24.04 with the clang and binutils versions in the build environment below.
+
+          ```sh
+          git clone @REPO_URL@ netnice && cd netnice && git checkout @TAG@
+          sudo apt-get install clang-18
+          rustup target add x86_64-unknown-linux-musl   # or aarch64-unknown-linux-musl
+          CLANG=clang-18 SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) \
+            scripts/build-release.sh x86_64-unknown-linux-musl
+          sha256sum dist/*.tar.gz   # compare with SHA256SUMS
+          ```
+
+          ## Build environment
+          EOF
+          sed -i -e "s|@VERSION@|${tag#v}|g" -e "s|@TAG@|$tag|g" -e "s|@REF@|$GITHUB_REF|g" \
+            -e "s|@REPO_URL@|$REPO_URL|g" -e "s|@REPO@|$GITHUB_REPOSITORY|g" \
+            -e "/^@SUMS@\$/{r dist/SHA256SUMS" -e 'd' -e '}' notes.md
+          for f in dist/buildinfo-*.txt; do
+            { echo; echo '```'; cat "$f"; echo '```'; } >>notes.md
+          done
+          cat notes.md
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$GITHUB_REF_NAME
+          pre=
+          case "$tag" in *-*) pre=yes ;; esac
+          gh release create "$tag" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "netnice ${tag#v}" \
+            --notes-file notes.md \
+            --verify-tag \
+            ${pre:+--prerelease} \
+            dist/netnice-*.tar.gz \
+            dist/netnice-*.tar.gz.sigstore.json \
+            dist/SHA256SUMS \
+            dist/SHA256SUMS.sigstore.json \
+            dist/buildinfo-*.txt
