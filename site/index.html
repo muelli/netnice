@@ -1,0 +1,159 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>netnice: lower the network priority of a command</title>
+<meta name="description" content="netnice runs a command with lower network priority, like nice and ionice. Linux, no root needed after setup.">
+<meta name="color-scheme" content="light dark">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="site">
+  <a class="name" href="./">netnice</a>
+  <nav aria-label="Sections">
+    <ul>
+      <li><a href="#backends">Backends</a></li>
+      <li><a href="#install">Install</a></li>
+      <li><a href="#usage">Usage</a></li>
+      <li><a href="#effect">Where it works</a></li>
+      <li><a href="man.html">Man page</a></li>
+      <li><a href="https://github.com/muelli/netnice">Source</a></li>
+    </ul>
+  </nav>
+</header>
+
+<main id="main">
+  <h1>Lower the network priority of a command</h1>
+  <p class="lead"><code>netnice</code> does for network traffic what <code>nice</code> does for CPU
+    time and <code>ionice</code> does for disk I/O. Your backup upload or large download then
+    no longer slows down your video call.</p>
+
+<pre><code>netnice -- rsync -a ~/photos backup:photos</code></pre>
+
+  <p>netnice marks the sockets of the command, and of all its child processes, as bulk
+    traffic: socket priority <code>SO_PRIORITY</code>&nbsp;2 (<code>TC_PRIO_BULK</code>) and
+    DSCP class CS1. A queue that honors these marks sends this traffic after all other
+    traffic. netnice can also cap the bandwidth of a command. It runs on Linux and needs no
+    root privileges to run a command.</p>
+
+  <h2 id="backends">Three backends</h2>
+  <p>netnice has three ways to mark the traffic. Each works on a different set of hosts.</p>
+  <ul class="backends">
+    <li>
+      <h3>ebpf</h3>
+      <p class="needs">Needs: <code>sudo netnice setup</code> one time, and a systemd user session.</p>
+      <p>netnice starts the command in a transient systemd user scope
+        (<code>systemd-run --user --scope</code>). A cgroup eBPF program marks every socket
+        in that cgroup with <code>SO_PRIORITY</code>&nbsp;2 and DSCP CS1. After the setup, you
+        do not need root.</p>
+    </li>
+    <li>
+      <h3>seccomp</h3>
+      <p class="needs">Needs: Linux 5.9 or later. No setup, no root.</p>
+      <p>netnice intercepts <code>socket(2)</code> with seccomp user notification and marks
+        each new socket before the command gets it. If the command opens sockets through
+        io_uring, add <code>--block-io-uring</code>.</p>
+    </li>
+    <li>
+      <h3>netns</h3>
+      <p class="needs">Needs: <code>pasta</code> (package <code>passt</code>) or
+        <code>slirp4netns</code>, and unprivileged user namespaces.</p>
+      <p>netnice runs the command in a rootless user and network namespace. This is the only
+        backend that can cap bandwidth with <code>--down-limit</code> and
+        <code>--up-limit</code>.</p>
+    </li>
+  </ul>
+
+  <h3 id="auto">Automatic selection</h3>
+  <p>By default (<code>--backend auto</code>), netnice uses the first rule that matches:</p>
+  <ol>
+    <li>With <code>--down-limit</code> or <code>--up-limit</code>: <strong>netns</strong>.</li>
+    <li><strong>ebpf</strong>, if <code>netnice setup</code> installed the hook.</li>
+    <li><strong>seccomp</strong>, if the kernel permits seccomp user notification.</li>
+    <li><strong>netns</strong>. Without a limit, this backend does not lower the priority.</li>
+  </ol>
+  <p><code>netnice check</code> shows which backends work on your host, why the others do
+    not, and which backend <code>auto</code> selects.</p>
+
+  <h2 id="install">Install</h2>
+  <h3>Release binaries</h3>
+  <p>The <a href="https://github.com/muelli/netnice/releases">releases page</a> has static
+    binaries for x86_64 and aarch64. Each tarball also has the man page and completions
+    for bash, zsh and fish. Verify the cosign signature before you unpack:</p>
+<pre><code>V=0.1.0 T=x86_64-unknown-linux-musl
+cosign verify-blob \
+  --bundle netnice-$V-$T.tar.gz.sigstore.json \
+  --certificate-identity-regexp '^https://github\.com/muelli/netnice/\.github/workflows/release\.yml@refs/tags/v' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  netnice-$V-$T.tar.gz
+gh attestation verify netnice-$V-$T.tar.gz --repo muelli/netnice
+tar xzf netnice-$V-$T.tar.gz
+install -m 0755 netnice-$V-$T/netnice ~/.local/bin/</code></pre>
+  <p>The builds are reproducible. The release notes tell you how to build the same
+    tarball from the source.</p>
+
+  <h3>From source</h3>
+  <p>You need Rust and clang. Clang compiles the eBPF program.</p>
+<pre><code>cargo install --locked --git https://github.com/muelli/netnice</code></pre>
+  <p>Without clang, add <code>--no-default-features</code>. This removes the ebpf backend.</p>
+
+  <h3>One-time setup for the ebpf backend</h3>
+<pre><code>sudo netnice setup                    <span class="c"># install the eBPF hook</span>
+sudo netnice setup --interface eth0   <span class="c"># also install cake (diffserv4) on eth0</span>
+sudo netnice setup --persist          <span class="c"># also run the setup at boot</span>
+sudo netnice teardown                 <span class="c"># remove it again</span></code></pre>
+
+  <h2 id="usage">Usage</h2>
+<pre><code>netnice check                                 <span class="c"># show which backends work here</span>
+netnice -- rsync -a ~/photos backup:photos    <span class="c"># upload as bulk traffic</span>
+netnice --down-limit 5mbit -- curl -O URL     <span class="c"># download at most 5 Mbit/s</span>
+netnice --up-limit 1mbit -- restic backup ~   <span class="c"># upload at most 1 Mbit/s</span>
+netnice --backend seccomp -- git fetch        <span class="c"># select a backend</span>
+netnice -vv -- apt-get download foo           <span class="c"># show debug messages</span></code></pre>
+  <p>Put <code>--</code> before the command when the command has options of its own.
+    netnice exits with the exit status of the command. It exits with 125 if netnice
+    fails, 126 if the command cannot run, and 127 if the command does not exist.</p>
+
+  <h2 id="effect">Where the lower priority has an effect</h2>
+  <p>A mark has an effect only where packets wait in a queue, and only if the queueing
+    discipline (qdisc) of that queue sorts by the mark:</p>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th scope="col">Queue</th><th scope="col">Mark it uses</th><th scope="col">Effect</th></tr>
+      </thead>
+      <tbody>
+        <tr><td><code>cake diffserv4</code></td><td>DSCP CS1</td><td>Traffic goes to the bulk tin</td></tr>
+        <tr><td><code>prio</code></td><td><code>SO_PRIORITY</code> 2</td><td>Traffic goes to the lowest band</td></tr>
+        <tr><td>Wi-Fi (WMM)</td><td>DSCP CS1</td><td>Traffic uses the background access category</td></tr>
+        <tr><td><code>fq_codel</code> (default)</td><td>none</td><td>No priority, but fair queueing per flow</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="note">
+    <p>Usually the queue forms at the slowest link, which is often your router or modem.
+      Most routers and internet providers ignore the marks. Install cake on your own
+      upstream link (<code>sudo netnice setup --interface eth0</code> installs cake on
+      <code>eth0</code>), or cap the bandwidth with <code>--down-limit</code> and
+      <code>--up-limit</code>.</p>
+  </div>
+
+  <h2 id="docs">Documentation</h2>
+  <ul>
+    <li><a href="man.html">Man page netnice(1)</a> (also <code>man netnice</code> after you install it)</li>
+    <li><a href="https://github.com/muelli/netnice#readme">README</a>: logging, shell completions, exit status, builds</li>
+    <li><a href="https://github.com/muelli/netnice/issues">Report a problem</a></li>
+  </ul>
+</main>
+
+<footer class="site">
+  <p>netnice is free software under the
+    <a href="https://www.gnu.org/licenses/agpl-3.0.html">GNU Affero General Public License, version 3 or later</a>.
+    Source: <a href="https://github.com/muelli/netnice">github.com/muelli/netnice</a>.</p>
+</footer>
+</body>
+</html>

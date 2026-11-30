@@ -1,0 +1,208 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Project rules. `cargo test` checks them, so you need no other tool.
+//!
+//! 1. Each .rs and .c file starts with the SPDX line.
+//! 2. A comment block has no more lines than the code that it describes.
+//! 3. The license in Cargo.toml and LICENSE is AGPL-3.0-or-later.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+const SPDX: &str = "// SPDX-License-Identifier: AGPL-3.0-or-later";
+
+fn root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+/// Find the .rs and .c files below `dir`. Skip target/ and hidden directories.
+fn find_sources(dir: &Path, out: &mut Vec<PathBuf>) {
+    let mut entries: Vec<_> = fs::read_dir(dir).unwrap().map(|e| e.unwrap()).collect();
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let kind = entry.file_type().unwrap();
+        if kind.is_dir() && !name.starts_with('.') && name != "target" {
+            find_sources(&entry.path(), out);
+        } else if kind.is_file() && (name.ends_with(".rs") || name.ends_with(".c")) {
+            out.push(entry.path());
+        }
+    }
+}
+
+fn sources() -> Vec<(String, String)> {
+    let root = root();
+    let mut paths = Vec::new();
+    find_sources(&root, &mut paths);
+    assert!(paths.iter().any(|p| p.ends_with("src/main.rs")), "found no sources in {}", root.display());
+    paths
+        .into_iter()
+        .map(|p| {
+            let text = fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
+            (p.strip_prefix(&root).unwrap().display().to_string(), text)
+        })
+        .collect()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Blank,
+    Code,
+    Comment,
+}
+
+/// Classify each line. A line with code and a trailing comment is code.
+fn classify(text: &str) -> Vec<Kind> {
+    let mut in_block = false;
+    let mut kinds = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        let t = line.trim();
+        let kind = if in_block {
+            in_block = !t.contains("*/");
+            Kind::Comment
+        } else if (n == 0 && t == SPDX) || t.is_empty() {
+            Kind::Blank
+        } else if t.starts_with("//") {
+            Kind::Comment
+        } else if let Some(rest) = t.strip_prefix("/*") {
+            in_block = !rest.contains("*/");
+            Kind::Comment
+        } else {
+            Kind::Code
+        };
+        kinds.push(kind);
+    }
+    kinds
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Violation {
+    line: usize,
+    comments: usize,
+    code: usize,
+}
+
+/// Find the comment blocks that have more lines than the code they describe.
+///
+/// A block at the top of the file, or a block that starts with `//!`, describes
+/// all code lines below it. Another block describes the code lines that follow
+/// it directly, up to the next blank line or comment.
+fn comment_violations(text: &str) -> Vec<Violation> {
+    let kinds = classify(text);
+    let first: Vec<&str> = text.lines().map(str::trim_start).collect();
+    let mut found = Vec::new();
+    let mut i = 0;
+    while i < kinds.len() {
+        if kinds[i] != Kind::Comment {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < kinds.len() && kinds[i] == Kind::Comment {
+            i += 1;
+        }
+        let header = first[start].starts_with("//!") || kinds[..start].iter().all(|k| *k == Kind::Blank);
+        let rest = kinds[i..].iter();
+        let code = if header {
+            rest.filter(|k| **k == Kind::Code).count()
+        } else {
+            rest.take_while(|k| **k == Kind::Code).count()
+        };
+        let comments = i - start;
+        if comments > code {
+            found.push(Violation { line: start + 1, comments, code });
+        }
+    }
+    found
+}
+
+#[test]
+fn sources_start_with_spdx_line() {
+    let bad: Vec<String> =
+        sources().into_iter().filter(|(_, text)| text.lines().next() != Some(SPDX)).map(|(path, _)| path).collect();
+    assert!(bad.is_empty(), "make this the first line:\n{SPDX}\nin these files:\n{}", bad.join("\n"));
+}
+
+#[test]
+fn comments_are_not_longer_than_code() {
+    let mut report = Vec::new();
+    for (path, text) in sources() {
+        for v in comment_violations(&text) {
+            report.push(format!(
+                "{path}:{}: {} comment lines describe only {} lines of code",
+                v.line, v.comments, v.code
+            ));
+        }
+    }
+    assert!(report.is_empty(), "shorten these comments, or remove the blank line after them:\n{}", report.join("\n"));
+}
+
+#[test]
+fn license_is_agpl() {
+    let manifest = fs::read_to_string(root().join("Cargo.toml")).unwrap();
+    assert!(
+        manifest.lines().any(|l| l.trim() == r#"license = "AGPL-3.0-or-later""#),
+        "Cargo.toml must have license = \"AGPL-3.0-or-later\""
+    );
+    let license = fs::read_to_string(root().join("LICENSE")).unwrap();
+    assert!(license.contains("GNU AFFERO GENERAL PUBLIC LICENSE"), "LICENSE is not the AGPL");
+    assert!(license.contains("Version 3"), "LICENSE is not version 3 of the AGPL");
+}
+
+mod checker {
+    use super::*;
+
+    fn check(text: &str) -> Vec<(usize, usize, usize)> {
+        comment_violations(text).into_iter().map(|v| (v.line, v.comments, v.code)).collect()
+    }
+
+    #[test]
+    fn spdx_line_is_not_a_comment() {
+        assert_eq!(check(&format!("{SPDX}\nfn f() {{}}\n")), []);
+        assert_eq!(classify(&format!("{SPDX}\n// {SPDX}\n")), [Kind::Blank, Kind::Comment]);
+    }
+
+    #[test]
+    fn comment_describes_code_up_to_blank_line() {
+        assert_eq!(check("fn f() {}\n// a\n// b\nx();\n\ny();\n"), [(2, 2, 1)]);
+        assert_eq!(check("fn f() {}\n// a\n// b\nx();\ny();\n\nz();\n"), []);
+    }
+
+    #[test]
+    fn comment_describes_code_up_to_next_comment() {
+        assert_eq!(check("fn f() {}\n// a\n// b\nx();\n// c\ny();\nz();\n"), [(2, 2, 1)]);
+    }
+
+    #[test]
+    fn comment_before_blank_line_describes_nothing() {
+        assert_eq!(check("fn f() {}\n// a\n\nx();\n"), [(2, 1, 0)]);
+    }
+
+    #[test]
+    fn module_doc_describes_rest_of_file() {
+        assert_eq!(check("fn f() {}\n//! a\n//! b\n\nx();\n\ny();\n"), []);
+        assert_eq!(check("fn f() {}\n//! a\n//! b\n//! c\n\nx();\n\ny();\n"), [(2, 3, 2)]);
+    }
+
+    #[test]
+    fn header_at_top_describes_rest_of_file() {
+        assert_eq!(check(&format!("{SPDX}\n/* a\n * b\n */\n\nint x;\n\nint y;\nint z;\n")), []);
+        assert_eq!(check(&format!("{SPDX}\n// a\n// b\n\nint x;\n")), [(2, 2, 1)]);
+    }
+
+    #[test]
+    fn block_comment_lines_count() {
+        assert_eq!(check("fn f() {}\n/* a\n b */\nx();\n"), [(2, 2, 1)]);
+        assert_eq!(check("fn f() {}\n/* a */\nx();\n"), []);
+    }
+
+    #[test]
+    fn trailing_comment_is_code() {
+        assert_eq!(classify("x(); // a\n"), [Kind::Code]);
+        assert_eq!(check("fn f() {}\nx(); // a\ny(); // b\n"), []);
+    }
+
+    #[test]
+    fn doc_comments_count() {
+        assert_eq!(check("fn f() {}\n/// a\n///\n/// b\nfn g() {}\n"), [(2, 3, 1)]);
+    }
+}
