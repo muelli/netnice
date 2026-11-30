@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // netnice eBPF programs. Mark sockets from netnice cgroups as bulk traffic.
+// Any user can make a cgroup with such a name. This is safe: the marks only lower the priority.
 // Build: clang -O2 -g -target bpf -c netnice.bpf.c -o netnice.bpf.o
 
 typedef unsigned char __u8;
@@ -168,4 +169,5 @@ int netnice_sendmsg6(struct bpf_sock_addr *ctx)
 	return 1;
 }
 
+// bpf_probe_read_kernel needs a GPL-compatible license. The kernel does not know "AGPL".
 char _license[] SEC("license") = "GPL";
