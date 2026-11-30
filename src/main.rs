@@ -25,7 +25,12 @@ fn main() {
         Some(Sub::Setup(a)) => setup::setup(&a).map(|()| 0),
         Some(Sub::Teardown(a)) => setup::teardown(&a).map(|()| 0),
         Some(Sub::Completions { shell }) => {
-            clap_complete::generate(shell, &mut Cli::command(), "netnice", &mut std::io::stdout());
+            clap_complete::generate(
+                shell,
+                &mut Cli::command(),
+                "netnice",
+                &mut std::io::stdout(),
+            );
             Ok(0)
         }
         Some(Sub::Manpage) => man::render(&mut std::io::stdout()).map(|()| 0),
@@ -49,12 +54,17 @@ fn run_command(args: &RunArgs) -> Result<i32> {
 
 /// If COMMAND does not exist and looks like a misspelled subcommand, say so.
 fn suggest_subcommand(err: Error, args: &RunArgs) -> Error {
-    let Some(word) = args.command.first().and_then(|c| c.to_str()) else { return err };
+    let Some(word) = args.command.first().and_then(|c| c.to_str()) else {
+        return err;
+    };
     if err.exit_code() != EXIT_NOT_FOUND || word.contains('/') {
         return err;
     }
     let cmd = Cli::command();
-    let close = cmd.get_subcommands().map(|s| s.get_name()).find(|name| edit_distance(word, name) <= 2);
+    let close = cmd
+        .get_subcommands()
+        .map(|s| s.get_name())
+        .find(|name| edit_distance(word, name) <= 2);
     match close {
         Some(name) => err.hint(format!("To run the subcommand, use `netnice {name}`")),
         None => err,

@@ -11,7 +11,8 @@ fn main() {
         return;
     }
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("cargo sets OUT_DIR"));
-    let src = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets it")).join("ebpf");
+    let src =
+        PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets it")).join("ebpf");
     let clang = std::env::var("CLANG").unwrap_or_else(|_| "clang".into());
     // Map the source directory to a fixed name, so that the object does not depend on the build path.
     let status = Command::new(&clang)

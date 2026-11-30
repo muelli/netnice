@@ -28,7 +28,9 @@ impl FromStr for Rate {
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         let s = s.trim();
-        let split = s.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(s.len());
+        let split = s
+            .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+            .unwrap_or(s.len());
         let (num, unit) = s.split_at(split);
         let value: f64 = num
             .parse()
@@ -52,9 +54,13 @@ impl FromStr for Rate {
         };
         let bps = value * scale * if bits { 1.0 } else { 8.0 };
         if !(bps >= 8.0 && bps <= u64::MAX as f64) {
-            return Err(format!("'{s}' is out of range; use at least 8bit ({RATE_HELP})"));
+            return Err(format!(
+                "'{s}' is out of range; use at least 8bit ({RATE_HELP})"
+            ));
         }
-        Ok(Rate { bits_per_sec: bps as u64 })
+        Ok(Rate {
+            bits_per_sec: bps as u64,
+        })
     }
 }
 
