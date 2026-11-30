@@ -7,7 +7,10 @@ struct Stderr;
 
 impl Log for Stderr {
     fn enabled(&self, metadata: &Metadata) -> bool {
-        metadata.level() <= log::max_level()
+        // Show debug output of libraries such as aya only at trace level.
+        let own = metadata.target().starts_with("netnice");
+        let max = if own { log::max_level() } else { log::max_level().min(LevelFilter::Info) };
+        metadata.level() <= max || (log::max_level() == LevelFilter::Trace && !own)
     }
 
     fn log(&self, record: &Record) {
