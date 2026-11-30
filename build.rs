@@ -7,17 +7,19 @@ use std::process::Command;
 fn main() {
     println!("cargo:rerun-if-changed=ebpf/netnice.bpf.c");
     println!("cargo:rerun-if-env-changed=CLANG");
+    println!("cargo:rerun-if-env-changed=SOURCE_DATE_EPOCH");
     if std::env::var_os("CARGO_FEATURE_EBPF").is_none() {
         return;
     }
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("cargo sets OUT_DIR"));
-    let src =
-        PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets it")).join("ebpf");
+    let root = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets it"));
+    let src = root.join("ebpf");
     let clang = std::env::var("CLANG").unwrap_or_else(|_| "clang".into());
-    // Map the source directory to a fixed name, so that the object does not depend on the build path.
+    // Map the source path to a fixed name, so that the object does not depend on the build path.
     let status = Command::new(&clang)
         .args(["-O2", "-g", "-target", "bpf", "-Wall", "-Werror"])
-        .arg(format!("-fdebug-prefix-map={}=netnice/ebpf", src.display()))
+        .arg(format!("-ffile-prefix-map={}=netnice", root.display()))
+        .current_dir(&root)
         .arg("-c")
         .arg(src.join("netnice.bpf.c"))
         .arg("-o")
