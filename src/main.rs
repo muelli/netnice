@@ -11,6 +11,7 @@ mod man;
 mod rate;
 mod select;
 mod setup;
+mod tcpcc;
 
 use clap::CommandFactory;
 

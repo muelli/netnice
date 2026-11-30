@@ -7,6 +7,7 @@ use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use clap_complete::Shell;
 
 use crate::rate::Rate;
+use crate::tcpcc::TcpCc;
 
 const LONG_ABOUT: &str = "\
 Run a command with lower network priority, like nice(1) does for CPU time and \
@@ -16,6 +17,11 @@ netnice marks the sockets of COMMAND and of all its child processes as bulk traf
 SO_PRIORITY 2 (TC_PRIO_BULK) and DSCP CS1. Queueing disciplines such as cake and prio, \
 and Wi-Fi (WMM background queue), then send this traffic after other traffic. \
 Thus your backup does not stall your video stream.
+
+netnice also sets the TCP congestion control of COMMAND to TCP-LP (lp). Then the TCP uploads \
+of COMMAND give way to other traffic by themselves, wherever the queue forms, also in the router. \
+TCP-LP needs no rate. It works for TCP uploads only: not for downloads, not for UDP or QUIC, \
+and not with the netns backend.
 
 On a wired link, the queue usually forms in the router, which ignores the marks. \
 `netnice setup --interface IFACE --bandwidth RATE` moves the queue to this host. \
@@ -127,6 +133,11 @@ pub struct RunArgs {
     #[arg(long)]
     pub block_io_uring: bool,
 
+    /// TCP congestion control of COMMAND. lp (TCP-LP) makes its TCP uploads give way to other traffic, also
+    /// when the queue is in the router. keep changes nothing. The seccomp backend can set other names [default: lp]
+    #[arg(long, value_name = "NAME")]
+    pub tcp_cc: Option<TcpCc>,
+
     /// Command to run, with its arguments
     #[arg(
         value_name = "COMMAND",
@@ -141,6 +152,11 @@ pub struct RunArgs {
 impl RunArgs {
     pub fn wants_limits(&self) -> bool {
         self.down_limit.is_some() || self.up_limit.is_some()
+    }
+
+    /// The value of --tcp-cc, or the default (lp).
+    pub fn tcp_cc(&self) -> TcpCc {
+        self.tcp_cc.clone().unwrap_or_default()
     }
 }
 
@@ -217,6 +233,11 @@ pub struct SetupArgs {
     /// Use 90 to 95 percent of your measured upload rate, for example 37mbit for 40 Mbit/s (cake only)
     #[arg(long, value_name = "RATE", requires = "interface")]
     pub bandwidth: Option<Rate>,
+
+    /// TCP congestion control that the eBPF hook sets for netnice commands. lp is TCP-LP: their uploads give
+    /// way to other traffic. setup loads its module and allows it for all users. keep changes nothing
+    #[arg(long, value_name = "NAME", default_value_t = TcpCc::default())]
+    pub tcp_cc: TcpCc,
 
     /// Also install a systemd unit that runs `netnice setup` at boot
     #[arg(long)]
@@ -306,6 +327,20 @@ mod tests {
         let e = setup(&["netnice", "setup", "--bandwidth", "37mbit"]).unwrap_err();
         assert_eq!(e.kind(), clap::error::ErrorKind::MissingRequiredArgument);
         assert!(setup(&["netnice", "setup", "-i", "eth0", "--bandwidth", "fast"]).is_err());
+    }
+
+    #[test]
+    fn tcp_cc_defaults_to_lp() {
+        let cli = parse(&["netnice", "true"]);
+        assert_eq!(cli.run.tcp_cc, None);
+        assert_eq!(cli.run.tcp_cc(), TcpCc::Name("lp".into()));
+        let cli = parse(&["netnice", "--tcp-cc", "keep", "true"]);
+        assert_eq!(cli.run.tcp_cc(), TcpCc::Keep);
+        let cli = parse(&["netnice", "--tcp-cc", "cubic", "--", "true"]);
+        assert_eq!(cli.run.tcp_cc(), TcpCc::Name("cubic".into()));
+        assert!(Cli::try_parse_from(["netnice", "--tcp-cc", "no such", "true"]).is_err());
+        assert_eq!(setup(&["netnice", "setup"]).unwrap().tcp_cc, TcpCc::Name("lp".into()));
+        assert_eq!(setup(&["netnice", "setup", "--tcp-cc", "keep"]).unwrap().tcp_cc, TcpCc::Keep);
     }
 
     #[test]

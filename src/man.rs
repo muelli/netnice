@@ -49,6 +49,19 @@ const SECTIONS: &[(&str, &str)] = &[
          category separately.\n\
          netnice does not shape the download direction. Incoming packets carry the DSCP of the \
          remote sender, not CS1. To slow down a download, use \\-\\-down\\-limit.\n\
+         netnice also sets the TCP congestion control of COMMAND to TCP\\-LP (lp, kernel module \
+         tcp_lp). A TCP\\-LP sender watches the delay of its packets. When a queue fills, the delay \
+         grows, and TCP\\-LP sends less. Thus the TCP uploads of COMMAND give way to other traffic \
+         by themselves, wherever the queue is: also in a router that ignores the marks. TCP\\-LP \
+         needs no rate. It has an effect only on TCP connections, and only in the upload \
+         direction. It has no effect on downloads, UDP or QUIC. The netns backend cannot set it, \
+         because pasta or slirp4netns makes the TCP connections on the host. Use \\-\\-tcp\\-cc keep \
+         to keep the default congestion control.\n\
+         netnice setup loads tcp_lp and adds lp to net.ipv4.tcp_allowed_congestion_control. \
+         The seccomp backend makes the sockets as the user that runs netnice, so without root it \
+         needs this list. The ebpf backend does not: in BPF, the kernel does not check the list. \
+         netnice teardown removes lp from the list again. netnice check shows if tcp_lp is \
+         available and allowed.\n\
          The seccomp backend sets no_new_privs, so set\\-user\\-ID programs such as sudo \
          do not get privileges below netnice. Sockets that io_uring makes are not marked, \
          unless you use \\-\\-block\\-io\\-uring.\n\

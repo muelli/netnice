@@ -14,6 +14,7 @@ use aya::programs::{CgroupSock, CgroupSockAddr, ProgramError};
 use aya::{Ebpf, EbpfLoader};
 
 use crate::error::{Context, Error, Result};
+use crate::tcpcc;
 
 /// The object that build.rs compiles from ebpf/netnice.bpf.c.
 static OBJECT: &[u8] = aya::include_bytes_aligned!(concat!(env!("OUT_DIR"), "/netnice.bpf.o"));
@@ -172,9 +173,21 @@ pub fn remove_pins(dir: &Path) -> Result<Vec<PathBuf>> {
     Ok(removed)
 }
 
+/// The global in the eBPF object that holds the name of the TCP congestion control.
+const TCP_CC_GLOBAL: &str = "tcp_cc";
+
+/// The value of TCP_CC_GLOBAL: the name, padded with NUL bytes. An empty name disables it.
+fn tcp_cc_global(name: &str) -> [u8; tcpcc::NAME_MAX + 1] {
+    let mut buf = [0u8; tcpcc::NAME_MAX + 1];
+    let len = name.len().min(tcpcc::NAME_MAX);
+    buf[..len].copy_from_slice(&name.as_bytes()[..len]);
+    buf
+}
+
 /// Attach all hooks to `cgroup_root`, then replace the pins in `bpf_dir`.
+/// The programs set the TCP congestion control `tcp_cc` ("" keeps it).
 /// Return the names of the attached hooks.
-pub fn install(cgroup_root: &Path, bpf_dir: &Path) -> Result<Vec<&'static str>> {
+pub fn install(cgroup_root: &Path, bpf_dir: &Path, tcp_cc: &str) -> Result<Vec<&'static str>> {
     if !Path::new(BTF_VMLINUX).exists() {
         return Err(Error::new(format!("the kernel has no BTF ({BTF_VMLINUX} is missing)"))
             .hint("Use a kernel built with CONFIG_DEBUG_INFO_BTF=y, or use --backend seccomp"));
@@ -183,7 +196,9 @@ pub fn install(cgroup_root: &Path, bpf_dir: &Path) -> Result<Vec<&'static str>> 
         File::open(cgroup_root).with_context(|| format!("cannot open the cgroup {}", cgroup_root.display()))?;
     ensure_bpffs(bpf_dir)?;
     log::debug!("loading the eBPF object ({} bytes)", OBJECT.len());
-    let mut ebpf = EbpfLoader::new().load(OBJECT).context("cannot load the eBPF object")?;
+    let cc = tcp_cc_global(tcp_cc);
+    let mut ebpf =
+        EbpfLoader::new().set_global(TCP_CC_GLOBAL, &cc, true).load(OBJECT).context("cannot load the eBPF object")?;
 
     // Attach the new links before removing the old ones, so that no socket goes unmarked.
     let mut links = Vec::new();
@@ -215,4 +230,16 @@ pub fn install(cgroup_root: &Path, bpf_dir: &Path) -> Result<Vec<&'static str>> 
         obj_pin(link.as_fd(), &path).with_context(|| format!("cannot pin {}", path.display()))?;
     }
     Ok(links.iter().map(|(name, _)| *name).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pads_the_congestion_control_name() {
+        assert_eq!(&tcp_cc_global("lp")[..3], b"lp\0");
+        assert_eq!(tcp_cc_global(""), [0; 16]);
+        assert_eq!(tcp_cc_global("a_very_long_name_x")[15], 0);
+    }
 }

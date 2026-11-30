@@ -10,6 +10,7 @@
 //! 32-bit compat processes (i386 on x86_64, arm on aarch64) are not supervised.
 //! Sockets that a process makes in another network namespace stay unmarked.
 //! netnice makes the sockets, so they have the credentials of netnice, not of COMMAND.
+//! Thus netnice as root can set each available TCP congestion control, and a user only an allowed one.
 
 mod filter;
 mod supervisor;
@@ -30,7 +31,7 @@ use crate::error::{Context, Error, Result};
 use crate::exec;
 
 pub fn probe() -> Probe {
-    Probe { kind: BackendKind::Seccomp, findings: findings(), limits: false }
+    Probe { kind: BackendKind::Seccomp, findings: findings(), limits: false, tcp_cc: None }
 }
 
 fn findings() -> Vec<Finding> {
@@ -161,7 +162,7 @@ pub fn run(args: &RunArgs) -> Result<ExitStatus> {
     };
     drop(ours);
     exec::forward_signals_to(pid)?;
-    let mut sup = Supervisor::new(listener);
+    let mut sup = Supervisor::new(listener, args.tcp_cc().name());
     if let Err(e) = sup.serve_until_exit(pidfd.as_fd()) {
         kill_and_reap(pid);
         return Err(e);

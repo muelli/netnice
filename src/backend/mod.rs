@@ -50,6 +50,8 @@ pub struct Probe {
     pub findings: Vec<Finding>,
     /// True if the backend can apply --down-limit and --up-limit now.
     pub limits: bool,
+    /// ebpf only: the TCP congestion control that the hook sets, from the state file. None if it sets none.
+    pub tcp_cc: Option<String>,
 }
 
 impl Probe {

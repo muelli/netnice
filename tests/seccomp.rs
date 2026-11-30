@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Tests of the seccomp backend with the real binary. They need python3 and seccomp user notification.
 
-use std::os::unix::process::ExitStatusExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::PathBuf;
 use std::process::{Command, Output};
 use std::time::{Duration, Instant};
@@ -13,6 +13,27 @@ const MARKS: &str = "import socket
 def marks(s):
     return '%d %d' % (s.getsockopt(socket.SOL_SOCKET, socket.SO_PRIORITY), s.getsockopt(socket.IPPROTO_IP, socket.IP_TOS))
 ";
+
+/// Python script: print the TCP congestion control of a client before and after connect(2), of the
+/// listener and of the accepted socket. Then send data and print the marks of the client.
+const CC: &str = "import socket
+def cc(s):
+    return s.getsockopt(socket.IPPROTO_TCP, socket.TCP_CONGESTION, 16).rstrip(b'\\0').decode()
+def marks(s):
+    return '%d %d' % (s.getsockopt(socket.SOL_SOCKET, socket.SO_PRIORITY), s.getsockopt(socket.IPPROTO_IP, socket.IP_TOS))
+srv = socket.create_server(('127.0.0.1', 0))
+c = socket.socket()
+before = cc(c)
+c.connect(srv.getsockname())
+a, _ = srv.accept()
+c.sendall(b'hi')
+assert a.recv(2) == b'hi'
+print(before, cc(c), cc(srv), cc(a), marks(c))
+";
+const AVAILABLE: &str = "/proc/sys/net/ipv4/tcp_available_congestion_control";
+const ALLOWED: &str = "/proc/sys/net/ipv4/tcp_allowed_congestion_control";
+/// The user "nobody". Tests that run as root use it to run without privileges.
+const NOBODY: u32 = 65534;
 
 fn skip_reason(needs_python: bool) -> Option<&'static str> {
     if needs_python && !Command::new("python3").args(["-c", ""]).status().is_ok_and(|s| s.success()) {
@@ -216,4 +237,82 @@ fn supervisor_alive(marker: &str) -> bool {
         std::fs::read_link(dir.join("exe")).is_ok_and(|e| e == exe)
             && String::from_utf8_lossy(&cmdline).contains(marker)
     })
+}
+
+fn is_root() -> bool {
+    // SAFETY: geteuid(2) has no failure modes.
+    unsafe { libc::geteuid() == 0 }
+}
+
+fn read_list(path: &str) -> Vec<String> {
+    std::fs::read_to_string(path).unwrap_or_default().split_whitespace().map(String::from).collect()
+}
+
+fn default_cc() -> String {
+    std::fs::read_to_string("/proc/sys/net/ipv4/tcp_congestion_control").unwrap().trim().to_string()
+}
+
+/// Run the CC script with `--tcp-cc` and the extra arguments. Run as `uid` if given.
+fn congestion(extra: &[&str], uid: Option<u32>) -> String {
+    let mut cmd = Command::new(NETNICE);
+    cmd.args(["-b", "seccomp"]).args(extra).args(["--", "python3", "-c", CC]);
+    if let Some(uid) = uid {
+        cmd.uid(uid).gid(uid);
+    }
+    stdout(cmd.output().unwrap())
+}
+
+/// The same name for the four sockets of the CC script, and the marks.
+fn all(cc: &str) -> String {
+    format!("{cc} {cc} {cc} {cc} 2 32\n")
+}
+
+#[test]
+fn tcp_congestion_control_is_set() {
+    require!(true);
+    // reno is always available, and each user may select it.
+    assert_eq!(congestion(&["--tcp-cc", "reno"], None), all("reno"));
+}
+
+#[test]
+fn keep_and_missing_names_leave_the_default() {
+    require!(true);
+    let default = all(&default_cc());
+    assert_eq!(congestion(&["--tcp-cc", "keep"], None), default);
+    // The kernel has no "nnfake". The socket works and has its marks.
+    assert_eq!(congestion(&["--tcp-cc", "nnfake"], None), default);
+}
+
+#[test]
+fn a_user_gets_only_an_allowed_congestion_control() {
+    require!(true);
+    let (default, allowed) = (default_cc(), read_list(ALLOWED));
+    let Some(cc) = read_list(AVAILABLE).into_iter().find(|n| *n != default && !allowed.contains(n)) else {
+        eprintln!("skipped: users may select each available TCP congestion control");
+        return;
+    };
+    let user = if is_root() { Some(NOBODY) } else { None };
+    let runs = Command::new(NETNICE).arg("--version").uid(NOBODY).gid(NOBODY).output();
+    if user.is_some() && !runs.is_ok_and(|o| o.status.success()) {
+        eprintln!("skipped: the user nobody cannot run netnice");
+        return;
+    }
+    // The kernel refuses the name with EPERM. The socket works and has its marks.
+    assert_eq!(congestion(&["--tcp-cc", &cc], user), all(&default));
+    if is_root() {
+        // netnice makes the sockets. As root, it has CAP_NET_ADMIN.
+        assert_eq!(congestion(&["--tcp-cc", &cc], None), all(&cc));
+    }
+}
+
+/// Real TCP-LP, the default. GitHub runners have the module tcp_lp.
+#[test]
+fn lp_is_the_default_if_the_kernel_has_it() {
+    require!(true);
+    let usable = is_root() || read_list(ALLOWED).iter().any(|n| n == "lp");
+    if !read_list(AVAILABLE).iter().any(|n| n == "lp") || !usable {
+        eprintln!("skipped: tcp_lp is not loaded, or this user may not select it");
+        return;
+    }
+    assert_eq!(congestion(&[], None), all("lp"));
 }

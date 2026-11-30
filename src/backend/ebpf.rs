@@ -3,6 +3,8 @@
 //! These programs mark the sockets of all processes in cgroups named "netnice-*"
 //! or "netnice.*". This backend runs COMMAND in such a cgroup with
 //! `systemd-run --user --scope`, so it needs no privileges.
+//! The programs also set the TCP congestion control that setup chose (TCP-LP by default),
+//! except in cgroups named "netnice-keepcc-*". `--tcp-cc keep` selects such a name.
 
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Read};
@@ -16,6 +18,7 @@ use crate::cli::{BackendKind, RunArgs};
 use crate::error::{Error, Result};
 use crate::exec;
 use crate::rate::Rate;
+use crate::tcpcc::TcpCc;
 
 /// World-readable record of the installed hook. bpffs is often mode 0700, so users cannot see the pins.
 pub const STATE_FILE: &str = "/run/netnice/ebpf";
@@ -58,6 +61,10 @@ pub struct State {
     pub interface: Option<String>,
     /// The shaping rate of the cake qdisc on `interface`.
     pub bandwidth: Option<Rate>,
+    /// The TCP congestion control that the programs set. Empty if they set none.
+    pub tcp_cc: String,
+    /// net.ipv4.tcp_allowed_congestion_control before setup changed it. Teardown restores it.
+    pub tcp_allowed_before: Option<String>,
 }
 
 impl State {
@@ -65,14 +72,16 @@ impl State {
     pub fn render(&self) -> String {
         format!(
             "# Written by `netnice setup`. Removed by `netnice teardown`.\n\
-             version={}\nboot_id={}\ncgroup_root={}\nbpf_dir={}\nprograms={}\n",
+             version={}\nboot_id={}\ncgroup_root={}\nbpf_dir={}\nprograms={}\ntcp_cc={}\n",
             self.version,
             self.boot_id,
             self.cgroup_root.display(),
             self.bpf_dir.display(),
-            self.programs.join(" ")
+            self.programs.join(" "),
+            self.tcp_cc
         ) + &self.interface.as_ref().map_or(String::new(), |i| format!("interface={i}\n"))
             + &self.bandwidth.map_or(String::new(), |b| format!("bandwidth={b}\n"))
+            + &self.tcp_allowed_before.as_ref().map_or(String::new(), |l| format!("tcp_allowed_before={l}\n"))
     }
 
     pub fn parse(text: &str) -> std::result::Result<State, String> {
@@ -84,6 +93,8 @@ impl State {
             programs: Vec::new(),
             interface: None,
             bandwidth: None,
+            tcp_cc: String::new(),
+            tcp_allowed_before: None,
         };
         for line in text.lines().map(str::trim) {
             if line.is_empty() || line.starts_with('#') {
@@ -100,6 +111,8 @@ impl State {
                 "programs" => st.programs = value.split_whitespace().map(String::from).collect(),
                 "interface" => st.interface = Some(value.to_string()),
                 "bandwidth" => st.bandwidth = Some(value.parse().map_err(|e| format!("bad bandwidth: {e}"))?),
+                "tcp_cc" => st.tcp_cc = value.to_string(),
+                "tcp_allowed_before" => st.tcp_allowed_before = Some(value.to_string()),
                 // Ignore keys from newer versions.
                 _ => log::trace!("state file: unknown key {key}"),
             }
@@ -197,7 +210,16 @@ pub fn resolve_command(program: &OsStr, path_var: Option<&OsStr>) -> io::Result<
     Err(if found { denied() } else { io::ErrorKind::NotFound.into() })
 }
 
-/// Arguments for systemd-run. The unit name starts with "netnice-", so the eBPF programs match it.
+/// Name of the scope unit. It starts with "netnice-", so the eBPF programs match it.
+/// With "netnice-keepcc-", the programs do not change the TCP congestion control.
+pub fn unit_name(tcp_cc: &TcpCc, pid: u32, suffix: &str) -> String {
+    match tcp_cc {
+        TcpCc::Keep => format!("netnice-keepcc-{pid}-{suffix}"),
+        TcpCc::Name(_) => format!("netnice-{pid}-{suffix}"),
+    }
+}
+
+/// Arguments for systemd-run.
 pub fn systemd_run_args(unit: &str, command: &[OsString]) -> Vec<OsString> {
     let mut v: Vec<OsString> =
         ["--user", "--scope", "--collect", "--quiet", "--slice=netnice"].into_iter().map(OsString::from).collect();
@@ -266,6 +288,9 @@ fn hook_findings(st: &State, out: &mut Vec<Finding>) {
             "Use a newer kernel. SO_PRIORITY still works",
         ));
     }
+    if !st.tcp_cc.is_empty() {
+        out.push(Finding::ok(format!("eBPF hook sets the TCP congestion control {}", st.tcp_cc)));
+    }
     if let Some(mount) = cgroup2_mount().filter(|m| *m != st.cgroup_root) {
         out.push(Finding::warn(
             format!("hook covers {} only, not all of {}", st.cgroup_root.display(), mount.display()),
@@ -308,14 +333,18 @@ fn systemd_findings(out: &mut Vec<Finding>) {
 
 pub fn probe() -> Probe {
     let mut findings = Vec::new();
+    let mut tcp_cc = None;
     let path = state_file();
     log::debug!("ebpf: reading {}", path.display());
     match read_state(&path) {
-        Ok(st) => hook_findings(&st, &mut findings),
+        Ok(st) => {
+            hook_findings(&st, &mut findings);
+            tcp_cc = Some(st.tcp_cc).filter(|n| !n.is_empty());
+        }
         Err(f) => findings.push(f),
     }
     systemd_findings(&mut findings);
-    Probe { kind: BackendKind::Ebpf, findings, limits: false }
+    Probe { kind: BackendKind::Ebpf, findings, limits: false, tcp_cc }
 }
 
 pub fn run(args: &RunArgs) -> Result<ExitStatus> {
@@ -325,7 +354,7 @@ pub fn run(args: &RunArgs) -> Result<ExitStatus> {
     log::debug!("COMMAND is {}", resolved.display());
     let systemd_run = which("systemd-run", &[])
         .ok_or_else(|| Error::new("systemd-run not found").hint("Install systemd, or use --backend seccomp"))?;
-    let unit = format!("netnice-{}-{}", std::process::id(), random_hex());
+    let unit = unit_name(&args.tcp_cc(), std::process::id(), &random_hex());
     let mut cmd = Command::new(systemd_run);
     cmd.args(systemd_run_args(&unit, &args.command));
     exec::run(&mut cmd)
@@ -344,6 +373,8 @@ mod tests {
             programs: vec!["sock_create".into(), "connect4".into()],
             interface: Some("eth0".into()),
             bandwidth: Some("37mbit".parse().unwrap()),
+            tcp_cc: "lp".into(),
+            tcp_allowed_before: Some("reno cubic".into()),
         }
     }
 
@@ -354,9 +385,15 @@ mod tests {
         assert_eq!(State::parse(&st.render()).unwrap(), st);
         let odd = State { bandwidth: Some("1234567bit".parse().unwrap()), ..sample() };
         assert_eq!(State::parse(&odd.render()).unwrap(), odd);
-        let plain = State { interface: None, bandwidth: None, ..sample() };
+        assert!(st.render().contains("\ntcp_cc=lp\n") && st.render().contains("\ntcp_allowed_before=reno cubic\n"));
+        let plain =
+            State { interface: None, bandwidth: None, tcp_cc: String::new(), tcp_allowed_before: None, ..sample() };
         assert!(!plain.render().contains("bandwidth"));
+        assert!(!plain.render().contains("tcp_allowed_before"));
         assert_eq!(State::parse(&plain.render()).unwrap(), plain);
+        // A state file of an older netnice has no tcp_cc. Its programs set none.
+        let old = plain.render().replace("tcp_cc=\n", "");
+        assert_eq!(State::parse(&old).unwrap(), plain);
         assert!(State::parse(&sample().render().replace("37mbit", "fast")).is_err());
     }
 
@@ -402,6 +439,12 @@ mod tests {
                 "--unit=x"
             ]
         );
+    }
+
+    #[test]
+    fn unit_name_tells_the_programs_to_keep_the_congestion_control() {
+        assert_eq!(unit_name(&TcpCc::default(), 42, "0a0b0c0d"), "netnice-42-0a0b0c0d");
+        assert_eq!(unit_name(&TcpCc::Keep, 42, "0a0b0c0d"), "netnice-keepcc-42-0a0b0c0d");
     }
 
     #[test]

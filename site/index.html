@@ -170,6 +170,19 @@ netnice -vv -- apt-get download foo           <span class="c"># show debug messa
     </table>
   </div>
 
+  <h3 id="tcp-lp">TCP uploads: TCP-LP</h3>
+  <p>netnice also sets the TCP congestion control of the command to TCP-LP
+    (<code>lp</code>, kernel module <code>tcp_lp</code>). A TCP-LP sender watches the delay
+    of its packets. When a queue fills, the delay grows, and TCP-LP sends less. Thus the
+    TCP uploads of the command give way to your other traffic by themselves, wherever the
+    queue is: also in a router that ignores the marks. You do not need to know a rate.</p>
+  <p>TCP-LP has an effect only on TCP connections, and only in the upload direction. It has
+    no effect on downloads, UDP or QUIC. The netns backend cannot set it, because pasta or
+    slirp4netns makes the TCP connections on the host. <code>sudo netnice setup</code> loads
+    <code>tcp_lp</code> and allows <code>lp</code> for all users, and <code>netnice check</code>
+    shows if it is ready. Use <code>--tcp-cc keep</code> to keep the default congestion
+    control.</p>
+
   <h3 id="shaping">Wired links: shape the upload on your host</h3>
   <p>The queue forms at the slowest link. A wired network card (1&nbsp;Gbit/s) is usually
     much faster than your internet uplink (for example 40&nbsp;Mbit/s upload), so the queue

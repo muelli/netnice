@@ -4,6 +4,9 @@
 //! tc(8) caps the bandwidth on the tap device in the namespace.
 //!
 //! Set NETNICE_NETNS_HELPER to `pasta` or `slirp4netns` to force a helper.
+//!
+//! This backend cannot set the TCP congestion control (--tcp-cc): pasta or slirp4netns
+//! makes the TCP connections on the host, not COMMAND.
 
 mod dns;
 mod drain;
@@ -74,7 +77,7 @@ pub fn probe() -> Probe {
         ),
     });
     let ready = findings.iter().all(|f| f.status != Status::Fail);
-    Probe { kind: BackendKind::Netns, findings, limits: ready && iproute2.is_some() }
+    Probe { kind: BackendKind::Netns, findings, limits: ready && iproute2.is_some(), tcp_cc: None }
 }
 
 pub fn run(args: &RunArgs) -> Result<ExitStatus> {

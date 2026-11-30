@@ -5,10 +5,11 @@ use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use super::{bpf, qdisc, unit};
+use super::{bpf, cc, qdisc, unit};
 use crate::backend::ebpf::{self, CGROUP_ROOT_ENV, State};
 use crate::cli::{Qdisc, SetupArgs, TeardownArgs};
 use crate::error::{Context, Error, Result};
+use crate::tcpcc::TcpCc;
 
 /// Arguments that reproduce `args` on the command line.
 pub fn setup_cli_args(args: &SetupArgs) -> Vec<String> {
@@ -23,6 +24,9 @@ pub fn setup_cli_args(args: &SetupArgs) -> Vec<String> {
         if let Some(rate) = args.bandwidth {
             v.extend(["--bandwidth".into(), rate.to_string()]);
         }
+    }
+    if args.tcp_cc != TcpCc::default() {
+        v.extend(["--tcp-cc".into(), args.tcp_cc.to_string()]);
     }
     if args.persist {
         v.push("--persist".into());
@@ -96,7 +100,15 @@ pub fn setup(args: &SetupArgs) -> Result<()> {
     let boot_id = ebpf::boot_id().context("cannot read the boot ID")?;
     let cgroup_root = cgroup_root()?;
     let bpf_dir = ebpf::bpf_dir();
-    let programs = bpf::install(&cgroup_root, &bpf_dir)?;
+    let state_path = ebpf::state_file();
+    // A setup earlier in this boot saved the allowed list before netnice changed it. Keep that list.
+    let allowed_before = std::fs::read_to_string(&state_path)
+        .ok()
+        .and_then(|t| State::parse(&t).ok())
+        .filter(|st| st.boot_id == boot_id)
+        .and_then(|st| st.tcp_allowed_before);
+    let tcp_cc = args.tcp_cc.name().unwrap_or("");
+    let programs = bpf::install(&cgroup_root, &bpf_dir, tcp_cc)?;
     let skipped: Vec<&str> = bpf::HOOKS.iter().map(|h| h.name).filter(|n| !programs.contains(n)).collect();
 
     let mut summary = vec![format!(
@@ -108,6 +120,13 @@ pub fn setup(args: &SetupArgs) -> Result<()> {
     if !skipped.is_empty() {
         summary.push(format!("Skipped (the kernel does not support them): {}", skipped.join(", ")));
     }
+    let enabled = match args.tcp_cc.name() {
+        Some(name) => cc::enable(name, allowed_before),
+        None => {
+            cc::Enabled { summary: vec!["TCP congestion control: unchanged (--tcp-cc keep)".into()], allowed_before }
+        }
+    };
+    summary.extend(enabled.summary);
     let mut state = State {
         version: env!("CARGO_PKG_VERSION").to_string(),
         boot_id,
@@ -116,9 +135,10 @@ pub fn setup(args: &SetupArgs) -> Result<()> {
         programs: programs.iter().map(|p| p.to_string()).collect(),
         interface: None,
         bandwidth: None,
+        tcp_cc: tcp_cc.to_string(),
+        tcp_allowed_before: enabled.allowed_before,
     };
     // Write the state before the qdisc step, so that the hook is usable if that step fails.
-    let state_path = ebpf::state_file();
     write_state(&state_path, &state)?;
     let mut warning = None;
     if let Some(iface) = &args.interface {
@@ -175,6 +195,9 @@ pub fn teardown(args: &TeardownArgs) -> Result<()> {
         if e.kind() != io::ErrorKind::NotFound {
             log::warn!("cannot remove {}: {e}", bpf_dir.display());
         }
+    }
+    if let Some(line) = state.as_ref().and_then(|s| s.tcp_allowed_before.as_deref()).and_then(cc::restore) {
+        done.push(line);
     }
     if remove_file(&state_path)? {
         done.push(format!("Removed {}", state_path.display()));
@@ -237,6 +260,12 @@ mod tests {
         let again = setup_args(&std::iter::once("netnice").chain(words.iter().map(String::as_str)).collect::<Vec<_>>());
         assert_eq!(again.bandwidth, a.bandwidth);
         assert_eq!(setup_cli_args(&setup_args(&["netnice", "setup"])), ["setup"]);
+        assert_eq!(setup_cli_args(&setup_args(&["netnice", "setup", "--tcp-cc", "lp"])), ["setup"]);
+        let a = setup_args(&["netnice", "setup", "--tcp-cc", "keep", "--persist"]);
+        assert_eq!(setup_cli_args(&a), ["setup", "--tcp-cc", "keep", "--persist"]);
+        assert_eq!(unit_cli_args(&a), ["setup", "--tcp-cc", "keep"]);
+        let a = setup_args(&["netnice", "setup", "--tcp-cc", "cubic"]);
+        assert_eq!(setup_cli_args(&a), ["setup", "--tcp-cc", "cubic"]);
         let t = TeardownArgs { interface: Some("wlan0".into()) };
         assert_eq!(teardown_cli_args(&t), ["teardown", "--interface", "wlan0"]);
     }

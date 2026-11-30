@@ -4,6 +4,8 @@
 #[cfg(feature = "ebpf")]
 mod bpf;
 #[cfg(feature = "ebpf")]
+mod cc;
+#[cfg(feature = "ebpf")]
 mod install;
 mod qdisc;
 #[cfg(feature = "ebpf")]

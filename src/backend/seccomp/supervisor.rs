@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The supervisor. It makes the sockets for COMMAND, marks them and gives them to COMMAND.
 
+use std::ffi::CString;
 use std::io;
 use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::MetadataExt;
@@ -26,15 +27,20 @@ pub struct Supervisor {
     netns: Option<(u64, u64)>,
     /// False after the kernel rejects SECCOMP_ADDFD_FLAG_SEND (before Linux 5.14).
     atomic_addfd: bool,
+    /// The TCP congestion control for TCP sockets, for example "lp". None keeps the default.
+    tcp_cc: Option<CString>,
+    /// True after the first failure to set `tcp_cc`. Log it only once.
+    tcp_cc_failed: bool,
 }
 
 impl Supervisor {
-    pub fn new(listener: OwnedFd) -> Self {
+    pub fn new(listener: OwnedFd, tcp_cc: Option<&str>) -> Self {
         let netns = netns_of("self");
         if netns.is_none() {
             log::debug!("cannot read /proc/self/ns/net, so netnice does not compare network namespaces");
         }
-        Supervisor { listener, netns, atomic_addfd: true }
+        let tcp_cc = tcp_cc.and_then(|n| CString::new(n).ok());
+        Supervisor { listener, netns, atomic_addfd: true, tcp_cc, tcp_cc_failed: false }
     }
 
     /// Serve notifications until the process of `pidfd` exits.
@@ -164,7 +170,36 @@ impl Supervisor {
         // SAFETY: socket(2) returned a new fd that nothing else owns.
         let sock = unsafe { OwnedFd::from_raw_fd(fd) };
         mark(&sock, domain);
+        if ty & 0xf == libc::SOCK_STREAM && (proto == 0 || proto == libc::IPPROTO_TCP) {
+            self.set_tcp_cc(&sock);
+        }
         self.hand_over(req.id, &sock, ty & libc::SOCK_CLOEXEC != 0);
+    }
+
+    /// Set the TCP congestion control. The socket works without it, so only log a failure.
+    fn set_tcp_cc(&mut self, sock: &OwnedFd) {
+        let Some(name) = &self.tcp_cc else { return };
+        let bytes = name.as_bytes_with_nul();
+        // SAFETY: `bytes` is valid for its length.
+        let rc = unsafe {
+            libc::setsockopt(
+                sock.as_raw_fd(),
+                libc::IPPROTO_TCP,
+                libc::TCP_CONGESTION,
+                bytes.as_ptr().cast(),
+                bytes.len() as libc::socklen_t,
+            )
+        };
+        if rc != 0 && !self.tcp_cc_failed {
+            self.tcp_cc_failed = true;
+            let err = io::Error::last_os_error();
+            let why = match err.raw_os_error() {
+                Some(libc::EPERM) => " (it is not in net.ipv4.tcp_allowed_congestion_control)",
+                Some(libc::ENOENT) => " (the kernel module is not loaded)",
+                _ => "",
+            };
+            log::debug!("cannot set the TCP congestion control {name:?}: {err}{why}; TCP sockets keep the default");
+        }
     }
 
     /// Put the socket into the fd table of the thread, and complete its system call.

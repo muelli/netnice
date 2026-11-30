@@ -62,6 +62,32 @@ where packets wait in a queue, and only if the qdisc of that queue sorts by them
 - **Wi-Fi** (WMM) sends CS1 in the background access category.
 - The default `fq_codel` and most routers on the internet ignore the marks.
 
+### TCP uploads: TCP-LP
+
+netnice also sets the TCP congestion control of the command to TCP-LP (`lp`,
+kernel module `tcp_lp`). A TCP-LP sender watches the delay of its packets. When
+a queue fills, the delay grows, and TCP-LP sends less. Thus the TCP uploads of
+the command give way to your other traffic by themselves, wherever the queue
+is: also in a router that ignores the marks. You do not need to know a rate.
+
+Limits: TCP-LP has an effect only on TCP connections, and only in the upload
+direction (the command sends the data). It has no effect on downloads, UDP or
+QUIC. The netns backend cannot set it, because pasta or slirp4netns makes the
+TCP connections on the host.
+
+`sudo netnice setup` loads `tcp_lp` and adds `lp` to
+`net.ipv4.tcp_allowed_congestion_control`. The seccomp backend needs this when
+it runs without root. `netnice teardown` removes `lp` from the list again.
+
+```sh
+netnice check                                  # the tcp-lp lines show if tcp_lp is ready
+sudo netnice setup                             # load tcp_lp and allow lp for all users
+netnice --tcp-cc keep -- rsync -a ~/photos backup:photos  # keep the default congestion control
+```
+
+TCP-LP and the marks work together. Shaping (below) makes the marks work for
+all traffic, also UDP; TCP-LP needs no shaping, but only helps TCP uploads.
+
 ### Wired links: shape the upload on this host
 
 A wired interface (1 Gbit/s) is usually much faster than the internet uplink

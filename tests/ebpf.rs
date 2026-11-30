@@ -2,11 +2,20 @@
 //! Tests of `netnice setup` and `netnice teardown` on the real kernel.
 //! They need root, BTF and cgroup2. Otherwise they print "skipped: <reason>" and pass.
 //! Each test attaches to its own sub-cgroup and uses its own pin directory and state file.
+//! setup also changes net.ipv4.tcp_allowed_congestion_control, so the tests take a lock.
 
+use std::ffi::CString;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::{Mutex, MutexGuard};
 
 const BIN: &str = env!("CARGO_BIN_EXE_netnice");
+const AVAILABLE: &str = "/proc/sys/net/ipv4/tcp_available_congestion_control";
+const ALLOWED: &str = "/proc/sys/net/ipv4/tcp_allowed_congestion_control";
+/// The user "nobody". The tests use it to run without privileges.
+const NOBODY: u32 = 65534;
+static SYSCTL_LOCK: Mutex<()> = Mutex::new(());
 const HOOKS: [(&str, u32); 7] = [
     ("sock_create", 2),
     ("connect4", 10),
@@ -64,6 +73,7 @@ struct Sandbox {
     cgroup: PathBuf,
     bpf_dir: PathBuf,
     state_dir: PathBuf,
+    _lock: MutexGuard<'static, ()>,
 }
 
 impl Sandbox {
@@ -74,7 +84,8 @@ impl Sandbox {
         std::fs::create_dir_all(&cgroup).unwrap();
         let state_dir = std::env::temp_dir().join(&name);
         std::fs::create_dir_all(&state_dir).unwrap();
-        Sandbox { cgroup, bpf_dir: Path::new("/sys/fs/bpf").join(&name), state_dir }
+        let _lock = SYSCTL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        Sandbox { cgroup, bpf_dir: Path::new("/sys/fs/bpf").join(&name), state_dir, _lock }
     }
 
     fn state_file(&self) -> PathBuf {
@@ -126,25 +137,54 @@ impl Sandbox {
 
     /// Run the marks helper in the child cgroup `sub` and return (tcp, udp) marks.
     fn marks(&self, sub: &str) -> Marks {
-        let dir = self.cgroup.join(sub);
-        std::fs::create_dir_all(&dir).unwrap();
-        let exe = std::env::current_exe().unwrap();
-        let out = Command::new("/bin/sh")
-            .args(["-c", r#"echo $$ > "$1/cgroup.procs" && shift && exec "$@""#, "sh"])
-            .arg(&dir)
-            .arg(exe)
-            .args(["--exact", "marks_helper", "--nocapture", "--test-threads=1"])
-            .env("NETNICE_MARKS_HELPER", "1")
-            .output()
-            .unwrap();
-        let text = String::from_utf8_lossy(&out.stdout);
-        let line = text
-            .lines()
-            .find_map(|l| l.split_once("MARKS ").map(|(_, m)| m))
-            .unwrap_or_else(|| panic!("helper failed: {text}{}", String::from_utf8_lossy(&out.stderr)));
-        let v: Vec<i32> = line.split_whitespace().map(|w| w.parse().unwrap()).collect();
+        let v: Vec<i32> = self.helper(sub, None, "MARKS").split_whitespace().map(|w| w.parse().unwrap()).collect();
         Marks { tcp: (v[0], v[1]), udp: (v[2], v[3]) }
     }
+
+    /// Run the marks helper in the child cgroup `sub`, as `uid` if given.
+    /// Return the TCP congestion control of the listener, of the client before and after
+    /// connect(2), and of the accepted socket.
+    fn cc(&self, sub: &str, uid: Option<u32>) -> [String; 4] {
+        let words: Vec<String> = self.helper(sub, uid, "CC").split_whitespace().map(String::from).collect();
+        words.try_into().unwrap()
+    }
+
+    /// Run the marks helper in the child cgroup `sub` and return its line that starts with `tag`.
+    fn helper(&self, sub: &str, uid: Option<u32>, tag: &str) -> String {
+        let dir = self.cgroup.join(sub);
+        std::fs::create_dir_all(&dir).unwrap();
+        let procs = CString::new(dir.join("cgroup.procs").into_os_string().into_encoded_bytes()).unwrap();
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.args(["--exact", "marks_helper", "--nocapture", "--test-threads=1"]).env("NETNICE_MARKS_HELPER", "1");
+        // SAFETY: the closure makes only async-signal-safe system calls and does not allocate.
+        unsafe { cmd.pre_exec(move || enter_cgroup(&procs, uid)) };
+        let out = cmd.output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        let prefix = format!("{tag} ");
+        text.lines()
+            .find_map(|l| l.split_once(&prefix).map(|(_, rest)| rest))
+            .unwrap_or_else(|| panic!("helper failed: {text}{}", String::from_utf8_lossy(&out.stderr)))
+            .to_string()
+    }
+}
+
+/// Move this process into the cgroup of `procs`, then drop root if `uid` is given.
+fn enter_cgroup(procs: &CString, uid: Option<u32>) -> std::io::Result<()> {
+    let check = |rc: libc::c_int| if rc < 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) };
+    // SAFETY: plain system calls. In cgroup2, "0" moves the process that writes it.
+    unsafe {
+        let fd = libc::open(procs.as_ptr(), libc::O_WRONLY | libc::O_CLOEXEC);
+        check(fd)?;
+        let rc = libc::write(fd, c"0".as_ptr().cast(), 1);
+        libc::close(fd);
+        check(rc as libc::c_int)?;
+        if let Some(uid) = uid {
+            check(libc::setgroups(0, std::ptr::null()))?;
+            check(libc::setgid(uid))?;
+            check(libc::setuid(uid))?;
+        }
+    }
+    Ok(())
 }
 
 impl Drop for Sandbox {
@@ -215,7 +255,41 @@ fn getsockopt(fd: i32, level: i32, opt: i32) -> i32 {
     v
 }
 
-/// Not a real test. Sandbox::marks runs it in a child cgroup to read the socket marks.
+/// The TCP congestion control of a socket.
+fn congestion_control(fd: i32) -> String {
+    let mut buf = [0u8; 16];
+    let mut len = buf.len() as libc::socklen_t;
+    // SAFETY: `buf` and `len` are valid for writes and `len` is the size of `buf`.
+    let rc =
+        unsafe { libc::getsockopt(fd, libc::IPPROTO_TCP, libc::TCP_CONGESTION, buf.as_mut_ptr().cast(), &mut len) };
+    assert_eq!(rc, 0, "getsockopt: {}", std::io::Error::last_os_error());
+    String::from_utf8_lossy(&buf[..len as usize]).trim_end_matches('\0').to_string()
+}
+
+/// Make a TCP socket and connect it to `addr`. Return the socket and its congestion control before connect(2).
+fn connect(addr: std::net::SocketAddr) -> (std::net::TcpStream, String) {
+    use std::os::fd::FromRawFd;
+    let std::net::SocketAddr::V4(v4) = addr else { panic!("not IPv4: {addr}") };
+    // SAFETY: socket(2) with integer arguments only.
+    let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
+    assert!(fd >= 0, "socket: {}", std::io::Error::last_os_error());
+    // SAFETY: socket(2) returned a new fd that nothing else owns.
+    let stream = unsafe { std::net::TcpStream::from_raw_fd(fd) };
+    let before = congestion_control(fd);
+    let sa = libc::sockaddr_in {
+        sin_family: libc::AF_INET as libc::sa_family_t,
+        sin_port: v4.port().to_be(),
+        sin_addr: libc::in_addr { s_addr: u32::from(*v4.ip()).to_be() },
+        sin_zero: [0; 8],
+    };
+    let len = std::mem::size_of_val(&sa) as libc::socklen_t;
+    // SAFETY: `sa` is a valid sockaddr_in of `len` bytes.
+    let rc = unsafe { libc::connect(fd, (&sa as *const libc::sockaddr_in).cast(), len) };
+    assert_eq!(rc, 0, "connect: {}", std::io::Error::last_os_error());
+    (stream, before)
+}
+
+/// Not a real test. Sandbox::marks and Sandbox::cc run it in a child cgroup to read the sockets.
 #[test]
 fn marks_helper() {
     use std::os::fd::AsRawFd;
@@ -230,6 +304,33 @@ fn marks_helper() {
         |fd: i32| (getsockopt(fd, libc::SOL_SOCKET, libc::SO_PRIORITY), getsockopt(fd, libc::IPPROTO_IP, libc::IP_TOS));
     let (t, u) = (m(tcp.as_raw_fd()), m(udp.as_raw_fd()));
     println!("MARKS {} {} {} {}", t.0, t.1, u.0, u.1);
+
+    let (client, before) = connect(listener.local_addr().unwrap());
+    let _first = listener.accept().unwrap();
+    let (accepted, _) = listener.accept().unwrap();
+    let cc = |fd: i32| congestion_control(fd);
+    println!("CC {} {before} {} {}", cc(listener.as_raw_fd()), cc(client.as_raw_fd()), cc(accepted.as_raw_fd()));
+}
+
+fn read_list(path: &str) -> Vec<String> {
+    std::fs::read_to_string(path).unwrap_or_default().split_whitespace().map(String::from).collect()
+}
+
+fn default_cc() -> String {
+    std::fs::read_to_string("/proc/sys/net/ipv4/tcp_congestion_control").unwrap().trim().to_string()
+}
+
+/// An available congestion control that is not the default. Prefer one that users may not select,
+/// so that the test also covers the allowed list.
+fn other_cc() -> Option<String> {
+    let (default, allowed) = (default_cc(), read_list(ALLOWED));
+    let others: Vec<String> = read_list(AVAILABLE).into_iter().filter(|n| *n != default).collect();
+    others.iter().find(|n| !allowed.contains(n)).or(others.first()).cloned()
+}
+
+/// True if `uid` can run the test binaries. A home directory with mode 0700 can prevent it.
+fn can_run_as(uid: u32) -> bool {
+    Command::new(BIN).arg("--version").uid(uid).gid(uid).output().is_ok_and(|o| o.status.success())
 }
 
 #[test]
@@ -263,6 +364,139 @@ fn setup_marks_netnice_cgroups_and_teardown_removes_all() {
     let out = sb.run(&["teardown"]);
     assert!(out.status.success());
     assert!(String::from_utf8_lossy(&out.stdout).contains("Nothing to remove"));
+}
+
+#[test]
+fn setup_sets_the_tcp_congestion_control_and_teardown_restores_the_allowed_list() {
+    require_kernel!();
+    let sb = Sandbox::new("cc");
+    let Some(cc) = other_cc() else {
+        println!("skipped: the kernel has only one TCP congestion control");
+        return;
+    };
+    let default = default_cc();
+    let allowed_before = std::fs::read_to_string(ALLOWED).unwrap();
+    assert!(sb.run(&["setup", "--tcp-cc", &cc]).status.success());
+    let state = std::fs::read_to_string(sb.state_file()).unwrap();
+    assert!(state.contains(&format!("\ntcp_cc={cc}\n")), "{state}");
+    assert!(read_list(ALLOWED).contains(&cc));
+
+    // connect(2) and bind(2) set it. An accepted socket inherits it from the listener.
+    let set = [cc.clone(), default.clone(), cc.clone(), cc.clone()];
+    assert_eq!(sb.cc("netnice-1-a.scope", None), set);
+    assert_eq!(sb.cc("netnice.slice/deep", None), set);
+    let unchanged = [default.clone(), default.clone(), default.clone(), default.clone()];
+    assert_eq!(sb.cc("netnice-keepcc-1-a.scope", None), unchanged);
+    assert_eq!(sb.cc("netnice.slice/netnice-keepcc-2-b.scope", None), unchanged);
+    assert_eq!(sb.marks("netnice-keepcc-1-a.scope"), MARKED);
+    assert_eq!(sb.cc("other.scope", None), unchanged);
+
+    let out = sb.run(&["teardown"]);
+    assert!(out.status.success());
+    assert_eq!(std::fs::read_to_string(ALLOWED).unwrap(), allowed_before);
+    let text = String::from_utf8_lossy(&out.stdout);
+    let added = !allowed_before.split_whitespace().any(|n| n == cc);
+    assert_eq!(text.contains("Restored net.ipv4.tcp_allowed_congestion_control"), added, "{text}");
+}
+
+#[test]
+fn bpf_sets_a_congestion_control_that_users_may_not_select() {
+    require_kernel!();
+    let sb = Sandbox::new("allowed");
+    let allowed = read_list(ALLOWED);
+    let Some(cc) = other_cc().filter(|n| !allowed.contains(n)) else {
+        println!("skipped: users may select each available TCP congestion control");
+        return;
+    };
+    if !can_run_as(NOBODY) {
+        println!("skipped: the user nobody cannot run the test binaries");
+        return;
+    }
+    assert!(sb.run(&["setup", "--tcp-cc", &cc]).status.success());
+    // Remove it from the allowed list again. In BPF, the kernel does not check that list.
+    std::fs::write(ALLOWED, allowed.join(" ")).unwrap();
+    assert_eq!(sb.cc("netnice-1-a.scope", Some(NOBODY))[2], cc);
+}
+
+#[test]
+fn seccomp_as_a_user_needs_the_allowed_list_that_setup_extends() {
+    require_kernel!();
+    let sb = Sandbox::new("seccomp");
+    let allowed = read_list(ALLOWED);
+    let Some(cc) = other_cc().filter(|n| !allowed.contains(n)) else {
+        println!("skipped: users may select each available TCP congestion control");
+        return;
+    };
+    if !can_run_as(NOBODY) {
+        println!("skipped: the user nobody cannot run the test binaries");
+        return;
+    }
+    let default = default_cc();
+    let script = "import socket; s = socket.socket(); \
+        print(s.getsockopt(socket.IPPROTO_TCP, socket.TCP_CONGESTION, 16).rstrip(b'\\0').decode(), \
+        s.getsockopt(socket.SOL_SOCKET, socket.SO_PRIORITY))";
+    let seccomp = |sb: &Sandbox| {
+        let out = sb
+            .cmd(&["-b", "seccomp", "--tcp-cc", &cc, "--", "python3", "-c", script])
+            .uid(NOBODY)
+            .gid(NOBODY)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let before = seccomp(&sb);
+    if before.is_empty() {
+        println!("skipped: the seccomp backend or python3 does not work here");
+        return;
+    }
+    // The kernel refuses the name for a user. The socket works and has its marks.
+    assert_eq!(before, format!("{default} 2\n"));
+    assert!(sb.run(&["setup", "--tcp-cc", &cc]).status.success());
+    assert_eq!(seccomp(&sb), format!("{cc} 2\n"));
+    assert!(sb.run(&["teardown"]).status.success());
+    assert_eq!(seccomp(&sb), format!("{default} 2\n"));
+}
+
+#[test]
+fn setup_with_keep_changes_no_congestion_control() {
+    require_kernel!();
+    let sb = Sandbox::new("keep");
+    let allowed_before = std::fs::read_to_string(ALLOWED).unwrap();
+    let out = sb.run(&["setup", "--tcp-cc", "keep"]);
+    assert!(out.status.success());
+    assert!(String::from_utf8_lossy(&out.stdout).contains("TCP congestion control: unchanged"));
+    assert_eq!(std::fs::read_to_string(ALLOWED).unwrap(), allowed_before);
+    let default = default_cc();
+    assert_eq!(sb.cc("netnice-1-a.scope", None), [default.clone(), default.clone(), default.clone(), default]);
+    assert_eq!(sb.marks("netnice-1-a.scope"), MARKED);
+}
+
+#[test]
+fn setup_with_a_missing_congestion_control_still_marks() {
+    require_kernel!();
+    let sb = Sandbox::new("missing");
+    let out = sb.run(&["setup", "--tcp-cc", "nnfake"]);
+    assert!(out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("nnfake is not available"));
+    assert_eq!(sb.cc("netnice-1-a.scope", None)[2], default_cc());
+    assert_eq!(sb.marks("netnice-1-a.scope"), MARKED);
+}
+
+/// Real TCP-LP. GitHub runners have the module tcp_lp, and setup loads it.
+#[test]
+fn setup_sets_tcp_lp_if_the_kernel_has_it() {
+    require_kernel!();
+    let sb = Sandbox::new("lp");
+    assert!(sb.run(&["setup"]).status.success());
+    if !read_list(AVAILABLE).iter().any(|n| n == "lp") {
+        println!("skipped: the kernel has no tcp_lp");
+        return;
+    }
+    assert!(read_list(ALLOWED).iter().any(|n| n == "lp"));
+    let cc = sb.cc("netnice-1-a.scope", None);
+    assert_eq!([&cc[0], &cc[2], &cc[3]], ["lp", "lp", "lp"]);
+    let check = String::from_utf8_lossy(&sb.run(&["check"]).stdout).into_owned();
+    assert!(check.contains("tcp_lp is available and allowed"), "{check}");
 }
 
 #[test]
