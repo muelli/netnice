@@ -72,18 +72,10 @@ struct ObjPinAttr {
 fn sys_bpf<T>(cmd: libc::c_int, attr: &mut T) -> io::Result<libc::c_long> {
     // SAFETY: `attr` is a valid repr(C) prefix of union bpf_attr, with zeros after the used fields.
     let rc = unsafe { libc::syscall(libc::SYS_bpf, cmd, attr as *mut T, std::mem::size_of::<T>()) };
-    if rc < 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(rc)
-    }
+    if rc < 0 { Err(io::Error::last_os_error()) } else { Ok(rc) }
 }
 
-fn link_create(
-    prog: BorrowedFd<'_>,
-    cgroup: BorrowedFd<'_>,
-    attach_type: u32,
-) -> io::Result<OwnedFd> {
+fn link_create(prog: BorrowedFd<'_>, cgroup: BorrowedFd<'_>, attach_type: u32) -> io::Result<OwnedFd> {
     // Flags must be zero. A cgroup link always permits other programs on the same hook.
     let mut attr = LinkCreateAttr {
         prog_fd: prog.as_raw_fd() as u32,
@@ -98,11 +90,7 @@ fn link_create(
 
 fn obj_pin(fd: BorrowedFd<'_>, path: &Path) -> io::Result<()> {
     let c = CString::new(path.as_os_str().as_bytes()).map_err(io::Error::other)?;
-    let mut attr = ObjPinAttr {
-        pathname: c.as_ptr() as u64,
-        bpf_fd: fd.as_raw_fd() as u32,
-        ..Default::default()
-    };
+    let mut attr = ObjPinAttr { pathname: c.as_ptr() as u64, bpf_fd: fd.as_raw_fd() as u32, ..Default::default() };
     sys_bpf(BPF_OBJ_PIN, &mut attr).map(drop)
 }
 
@@ -119,30 +107,19 @@ fn statfs_type(path: &Path) -> io::Result<libc::c_long> {
 
 /// Make sure that the parent of `dir` is on bpffs. Mount bpffs on /sys/fs/bpf if necessary.
 fn ensure_bpffs(dir: &Path) -> Result<()> {
-    let parent = dir
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("/"));
+    let parent = dir.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("/"));
     let on_bpffs = |p: &Path| statfs_type(p).is_ok_and(|t| t == BPF_FS_MAGIC);
     if on_bpffs(parent) {
         return Ok(());
     }
     if parent != Path::new("/sys/fs/bpf") {
-        return Err(
-            Error::new(format!("{} is not on a bpf file system", parent.display()))
-                .hint("Set NETNICE_BPF_DIR to a directory below /sys/fs/bpf"),
-        );
+        return Err(Error::new(format!("{} is not on a bpf file system", parent.display()))
+            .hint("Set NETNICE_BPF_DIR to a directory below /sys/fs/bpf"));
     }
     log::debug!("mounting bpffs on /sys/fs/bpf");
     // SAFETY: all arguments are NUL-terminated string literals.
     let rc = unsafe {
-        libc::mount(
-            c"bpf".as_ptr(),
-            c"/sys/fs/bpf".as_ptr(),
-            c"bpf".as_ptr(),
-            0,
-            c"mode=0700".as_ptr().cast(),
-        )
+        libc::mount(c"bpf".as_ptr(), c"/sys/fs/bpf".as_ptr(), c"bpf".as_ptr(), 0, c"mode=0700".as_ptr().cast())
     };
     if rc != 0 {
         return Err(io::Error::last_os_error())
@@ -155,23 +132,15 @@ fn ensure_bpffs(dir: &Path) -> Result<()> {
 /// Load one program and return a copy of its file descriptor.
 fn load(ebpf: &mut Ebpf, hook: &Hook) -> Result<OwnedFd> {
     let name = format!("netnice_{}", hook.name);
-    let prog = ebpf
-        .program_mut(&name)
-        .ok_or_else(|| Error::new(format!("the eBPF object has no program {name}")))?;
+    let prog = ebpf.program_mut(&name).ok_or_else(|| Error::new(format!("the eBPF object has no program {name}")))?;
     let fd = if hook.name == REQUIRED {
         let p: &mut CgroupSock = prog.try_into().context("wrong program type")?;
         p.load().map_err(|e| load_error(&name, e))?;
-        p.fd()
-            .context("program has no fd")?
-            .as_fd()
-            .try_clone_to_owned()
+        p.fd().context("program has no fd")?.as_fd().try_clone_to_owned()
     } else {
         let p: &mut CgroupSockAddr = prog.try_into().context("wrong program type")?;
         p.load().map_err(|e| load_error(&name, e))?;
-        p.fd()
-            .context("program has no fd")?
-            .as_fd()
-            .try_clone_to_owned()
+        p.fd().context("program has no fd")?.as_fd().try_clone_to_owned()
     };
     fd.context("cannot duplicate the program fd")
 }
@@ -207,18 +176,14 @@ pub fn remove_pins(dir: &Path) -> Result<Vec<PathBuf>> {
 /// Return the names of the attached hooks.
 pub fn install(cgroup_root: &Path, bpf_dir: &Path) -> Result<Vec<&'static str>> {
     if !Path::new(BTF_VMLINUX).exists() {
-        return Err(
-            Error::new(format!("the kernel has no BTF ({BTF_VMLINUX} is missing)"))
-                .hint("Use a kernel built with CONFIG_DEBUG_INFO_BTF=y, or use --backend seccomp"),
-        );
+        return Err(Error::new(format!("the kernel has no BTF ({BTF_VMLINUX} is missing)"))
+            .hint("Use a kernel built with CONFIG_DEBUG_INFO_BTF=y, or use --backend seccomp"));
     }
-    let cgroup = File::open(cgroup_root)
-        .with_context(|| format!("cannot open the cgroup {}", cgroup_root.display()))?;
+    let cgroup =
+        File::open(cgroup_root).with_context(|| format!("cannot open the cgroup {}", cgroup_root.display()))?;
     ensure_bpffs(bpf_dir)?;
     log::debug!("loading the eBPF object ({} bytes)", OBJECT.len());
-    let mut ebpf = EbpfLoader::new()
-        .load(OBJECT)
-        .context("cannot load the eBPF object")?;
+    let mut ebpf = EbpfLoader::new().load(OBJECT).context("cannot load the eBPF object")?;
 
     // Attach the new links before removing the old ones, so that no socket goes unmarked.
     let mut links = Vec::new();
@@ -233,15 +198,11 @@ pub fn install(cgroup_root: &Path, bpf_dir: &Path) -> Result<Vec<&'static str>> 
             Err(e) if hook.name == REQUIRED => {
                 return Err(e.hint("Use Linux 5.8 or later, or use --backend seccomp"));
             }
-            Err(e) => log::warn!(
-                "skipping the {} hook, the kernel does not support it: {e}",
-                hook.name
-            ),
+            Err(e) => log::warn!("skipping the {} hook, the kernel does not support it: {e}", hook.name),
         }
     }
 
-    std::fs::create_dir_all(bpf_dir)
-        .with_context(|| format!("cannot create {}", bpf_dir.display()))?;
+    std::fs::create_dir_all(bpf_dir).with_context(|| format!("cannot create {}", bpf_dir.display()))?;
     std::fs::set_permissions(bpf_dir, std::fs::Permissions::from_mode(0o700))
         .with_context(|| format!("cannot set the mode of {}", bpf_dir.display()))?;
     let old = remove_pins(bpf_dir)?;

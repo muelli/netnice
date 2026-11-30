@@ -32,15 +32,9 @@ impl Supervisor {
     pub fn new(listener: OwnedFd) -> Self {
         let netns = netns_of("self");
         if netns.is_none() {
-            log::debug!(
-                "cannot read /proc/self/ns/net, so netnice does not compare network namespaces"
-            );
+            log::debug!("cannot read /proc/self/ns/net, so netnice does not compare network namespaces");
         }
-        Supervisor {
-            listener,
-            netns,
-            atomic_addfd: true,
-        }
+        Supervisor { listener, netns, atomic_addfd: true }
     }
 
     /// Serve notifications until the process of `pidfd` exits.
@@ -74,9 +68,7 @@ impl Supervisor {
             -1 => Err(io::Error::last_os_error()).context("cannot fork the background supervisor"),
             0 => self.background(),
             pid => {
-                log::debug!(
-                    "background supervisor {pid} serves the processes that are still alive"
-                );
+                log::debug!("background supervisor {pid} serves the processes that are still alive");
                 Ok(())
             }
         }
@@ -151,9 +143,7 @@ impl Supervisor {
             return;
         }
         if !same_netns {
-            log::debug!(
-                "thread {tid} is in a different network namespace; its socket stays unmarked"
-            );
+            log::debug!("thread {tid} is in a different network namespace; its socket stays unmarked");
             return self.reply(req.id, 0, 0, FLAG_CONTINUE);
         }
         if ty & 0xf == libc::SOCK_RAW {
@@ -193,9 +183,7 @@ impl Supervisor {
             match unsafe { self.ioctl(libc::SECCOMP_IOCTL_NOTIF_ADDFD, &mut add) } {
                 Ok(fd) => return log::trace!("thread gets socket {fd}"),
                 Err(e) if e.raw_os_error() == Some(libc::EINVAL) => {
-                    log::debug!(
-                        "no SECCOMP_ADDFD_FLAG_SEND (it needs Linux 5.14); use ADDFD and SEND"
-                    );
+                    log::debug!("no SECCOMP_ADDFD_FLAG_SEND (it needs Linux 5.14); use ADDFD and SEND");
                     self.atomic_addfd = false;
                     add.flags = 0;
                 }
@@ -222,12 +210,7 @@ impl Supervisor {
     }
 
     fn reply(&self, id: u64, val: i64, error: c_int, flags: u32) {
-        let mut resp = libc::seccomp_notif_resp {
-            id,
-            val,
-            error,
-            flags,
-        };
+        let mut resp = libc::seccomp_notif_resp { id, val, error, flags };
         // SAFETY: NOTIF_SEND takes a seccomp_notif_resp.
         if let Err(e) = unsafe { self.ioctl(libc::SECCOMP_IOCTL_NOTIF_SEND, &mut resp) } {
             log_ioctl("reply to the notification", &e);
@@ -285,24 +268,15 @@ fn get_int(fd: RawFd, level: c_int, name: c_int) -> io::Result<c_int> {
     let mut val: c_int = 0;
     let mut len = size_of::<c_int>() as libc::socklen_t;
     // SAFETY: `val` and `len` are valid for an int option.
-    let rc =
-        unsafe { libc::getsockopt(fd, level, name, (&mut val as *mut c_int).cast(), &mut len) };
-    if rc == 0 {
-        Ok(val)
-    } else {
-        Err(io::Error::last_os_error())
-    }
+    let rc = unsafe { libc::getsockopt(fd, level, name, (&mut val as *mut c_int).cast(), &mut len) };
+    if rc == 0 { Ok(val) } else { Err(io::Error::last_os_error()) }
 }
 
 fn set_int(fd: RawFd, level: c_int, name: c_int, val: c_int) -> io::Result<()> {
     let len = size_of::<c_int>() as libc::socklen_t;
     // SAFETY: `val` is valid for an int option.
     let rc = unsafe { libc::setsockopt(fd, level, name, (&val as *const c_int).cast(), len) };
-    if rc == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
+    if rc == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
 }
 
 /// Device and inode of /proc/<task>/ns/net. They identify the network namespace.
@@ -312,11 +286,7 @@ fn netns_of(task: &str) -> Option<(u64, u64)> {
 }
 
 fn pollfd(fd: RawFd) -> libc::pollfd {
-    libc::pollfd {
-        fd,
-        events: libc::POLLIN,
-        revents: 0,
-    }
+    libc::pollfd { fd, events: libc::POLLIN, revents: 0 }
 }
 
 /// poll(2) that continues after EINTR. Forwarded signals cause EINTR.

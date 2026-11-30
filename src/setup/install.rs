@@ -19,12 +19,7 @@ pub fn setup_cli_args(args: &SetupArgs) -> Vec<String> {
             Qdisc::Prio => "prio",
             Qdisc::None => "none",
         };
-        v.extend([
-            "--interface".into(),
-            iface.clone(),
-            "--qdisc".into(),
-            q.into(),
-        ]);
+        v.extend(["--interface".into(), iface.clone(), "--qdisc".into(), q.into()]);
     }
     if args.persist {
         v.push("--persist".into());
@@ -43,11 +38,7 @@ pub fn teardown_cli_args(args: &TeardownArgs) -> Vec<String> {
 /// Quote a word for a POSIX shell, but only if necessary.
 pub fn shell_quote(s: &str) -> String {
     let plain = |c: char| c.is_ascii_alphanumeric() || "-_./=:@+,%".contains(c);
-    if !s.is_empty() && s.chars().all(plain) {
-        s.to_string()
-    } else {
-        format!("'{}'", s.replace('\'', r"'\''"))
-    }
+    if !s.is_empty() && s.chars().all(plain) { s.to_string() } else { format!("'{}'", s.replace('\'', r"'\''")) }
 }
 
 /// Fail unless we run as root. The hint repeats the command with sudo.
@@ -57,25 +48,14 @@ fn require_root(cli_args: &[String]) -> Result<()> {
         return Ok(());
     }
     let argv0 = std::env::args().next().unwrap_or_default();
-    let prog = if argv0.contains('/') {
-        argv0
-    } else {
-        "netnice".into()
-    };
-    let words: Vec<String> = std::iter::once(prog)
-        .chain(cli_args.iter().cloned())
-        .map(|w| shell_quote(&w))
-        .collect();
-    Err(Error::new(format!("`netnice {}` needs root", cli_args[0]))
-        .hint(format!("Run: sudo {}", words.join(" "))))
+    let prog = if argv0.contains('/') { argv0 } else { "netnice".into() };
+    let words: Vec<String> = std::iter::once(prog).chain(cli_args.iter().cloned()).map(|w| shell_quote(&w)).collect();
+    Err(Error::new(format!("`netnice {}` needs root", cli_args[0])).hint(format!("Run: sudo {}", words.join(" "))))
 }
 
 fn cgroup_root() -> Result<PathBuf> {
     if let Some(p) = std::env::var_os(CGROUP_ROOT_ENV).filter(|v| !v.is_empty()) {
-        log::info!(
-            "{CGROUP_ROOT_ENV} is set: attaching to {}",
-            Path::new(&p).display()
-        );
+        log::info!("{CGROUP_ROOT_ENV} is set: attaching to {}", Path::new(&p).display());
         return Ok(p.into());
     }
     ebpf::cgroup2_mount().ok_or_else(|| {
@@ -100,22 +80,14 @@ fn write_state(path: &Path, st: &State) -> Result<()> {
 pub fn setup(args: &SetupArgs) -> Result<()> {
     require_root(&setup_cli_args(args))?;
     // Find a bad interface name before anything changes.
-    if let Some(iface) = args
-        .interface
-        .as_deref()
-        .filter(|_| args.qdisc != Qdisc::None)
-    {
+    if let Some(iface) = args.interface.as_deref().filter(|_| args.qdisc != Qdisc::None) {
         qdisc::require(iface)?;
     }
     let boot_id = ebpf::boot_id().context("cannot read the boot ID")?;
     let cgroup_root = cgroup_root()?;
     let bpf_dir = ebpf::bpf_dir();
     let programs = bpf::install(&cgroup_root, &bpf_dir)?;
-    let skipped: Vec<&str> = bpf::HOOKS
-        .iter()
-        .map(|h| h.name)
-        .filter(|n| !programs.contains(n))
-        .collect();
+    let skipped: Vec<&str> = bpf::HOOKS.iter().map(|h| h.name).filter(|n| !programs.contains(n)).collect();
 
     let mut summary = vec![format!(
         "eBPF hook: {} programs attached to {}, pinned in {}",
@@ -124,10 +96,7 @@ pub fn setup(args: &SetupArgs) -> Result<()> {
         bpf_dir.display()
     )];
     if !skipped.is_empty() {
-        summary.push(format!(
-            "Skipped (the kernel does not support them): {}",
-            skipped.join(", ")
-        ));
+        summary.push(format!("Skipped (the kernel does not support them): {}", skipped.join(", ")));
     }
     let mut state = State {
         version: env!("CARGO_PKG_VERSION").to_string(),
@@ -152,15 +121,10 @@ pub fn setup(args: &SetupArgs) -> Result<()> {
         let mut unit_args = setup_cli_args(args);
         unit_args.retain(|a| a != "--persist");
         let iface = args.interface.clone().filter(|_| args.qdisc != Qdisc::None);
-        let stop = teardown_cli_args(&TeardownArgs {
-            interface: iface.clone(),
-        });
+        let stop = teardown_cli_args(&TeardownArgs { interface: iface.clone() });
         summary.push(unit::install(&unit_args, &stop, iface.as_deref())?);
     } else if std::env::var_os(unit::FROM_UNIT_ENV).is_none() {
-        summary.push(
-            "The hook stays until the next reboot. Add --persist to install it at each boot."
-                .into(),
-        );
+        summary.push("The hook stays until the next reboot. Add --persist to install it at each boot.".into());
     }
     for line in summary {
         println!("{line}");
@@ -184,18 +148,12 @@ pub fn teardown(args: &TeardownArgs) -> Result<()> {
     require_root(&teardown_cli_args(args))?;
     let mut done = Vec::new();
     let state_path = ebpf::state_file();
-    let state = std::fs::read_to_string(&state_path)
-        .ok()
-        .and_then(|t| State::parse(&t).ok());
+    let state = std::fs::read_to_string(&state_path).ok().and_then(|t| State::parse(&t).ok());
 
     let bpf_dir = ebpf::bpf_dir();
     let pins = bpf::remove_pins(&bpf_dir)?;
     if !pins.is_empty() {
-        done.push(format!(
-            "Removed the eBPF hook ({} pins in {})",
-            pins.len(),
-            bpf_dir.display()
-        ));
+        done.push(format!("Removed the eBPF hook ({} pins in {})", pins.len(), bpf_dir.display()));
     }
     if let Err(e) = std::fs::remove_dir(&bpf_dir) {
         if e.kind() != io::ErrorKind::NotFound {
@@ -215,9 +173,7 @@ pub fn teardown(args: &TeardownArgs) -> Result<()> {
     }
     match &args.interface {
         Some(iface) if qdisc::remove(iface)? => {
-            done.push(format!(
-                "Removed the root qdisc of {iface}. The kernel default applies again"
-            ));
+            done.push(format!("Removed the root qdisc of {iface}. The kernel default applies again"));
         }
         Some(iface) => done.push(format!("{iface} has no root qdisc to remove")),
         None => {
@@ -253,39 +209,18 @@ mod tests {
     #[test]
     fn reproduces_cli_args() {
         let a = setup_args(&["netnice", "setup", "-i", "eth0", "--persist"]);
-        assert_eq!(
-            setup_cli_args(&a),
-            [
-                "setup",
-                "--interface",
-                "eth0",
-                "--qdisc",
-                "cake",
-                "--persist"
-            ]
-        );
+        assert_eq!(setup_cli_args(&a), ["setup", "--interface", "eth0", "--qdisc", "cake", "--persist"]);
         let a = setup_args(&["netnice", "setup", "-i", "eth0", "--qdisc", "prio"]);
-        assert_eq!(
-            setup_cli_args(&a),
-            ["setup", "--interface", "eth0", "--qdisc", "prio"]
-        );
-        assert_eq!(
-            setup_cli_args(&setup_args(&["netnice", "setup"])),
-            ["setup"]
-        );
-        let t = TeardownArgs {
-            interface: Some("wlan0".into()),
-        };
+        assert_eq!(setup_cli_args(&a), ["setup", "--interface", "eth0", "--qdisc", "prio"]);
+        assert_eq!(setup_cli_args(&setup_args(&["netnice", "setup"])), ["setup"]);
+        let t = TeardownArgs { interface: Some("wlan0".into()) };
         assert_eq!(teardown_cli_args(&t), ["teardown", "--interface", "wlan0"]);
     }
 
     #[test]
     fn quotes_for_shell() {
         assert_eq!(shell_quote("eth0"), "eth0");
-        assert_eq!(
-            shell_quote("./target/debug/netnice"),
-            "./target/debug/netnice"
-        );
+        assert_eq!(shell_quote("./target/debug/netnice"), "./target/debug/netnice");
         assert_eq!(shell_quote("a b"), "'a b'");
         assert_eq!(shell_quote("it's"), r"'it'\''s'");
         assert_eq!(shell_quote(""), "''");

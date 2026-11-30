@@ -41,10 +41,7 @@ const SECTIONS: &[(&str, &str)] = &[
          The ebpf backend marks the sockets of all processes in a cgroup whose name starts \
          with \"netnice\\-\" or \"netnice.\". This only lowers priority, so it is safe.",
     ),
-    (
-        "SEE ALSO",
-        "nice(1), ionice(1), systemd\\-run(1), tc(8), tc\\-cake(8), pasta(1), slirp4netns(1)",
-    ),
+    ("SEE ALSO", "nice(1), ionice(1), systemd\\-run(1), tc(8), tc\\-cake(8), pasta(1), slirp4netns(1)"),
 ];
 
 /// Write the man page in roff to `out`.
@@ -52,10 +49,7 @@ pub fn render(out: &mut impl Write) -> Result<()> {
     let mut cmd = Cli::command();
     cmd.build();
     let mut man = clap_mangen::Man::new(cmd.clone()).manual("User Commands");
-    if let Some(date) = option_env!("SOURCE_DATE_EPOCH")
-        .and_then(|s| s.parse().ok())
-        .map(iso_date)
-    {
+    if let Some(date) = option_env!("SOURCE_DATE_EPOCH").and_then(|s| s.parse().ok()).map(iso_date) {
         man = man.date(date);
     }
     man.render_title(out)?;
@@ -71,12 +65,7 @@ pub fn render(out: &mut impl Write) -> Result<()> {
     writeln!(out, ".SH EXAMPLES")?;
     for (i, (desc, line)) in crate::cli::EXAMPLES.iter().enumerate() {
         let para = if i == 0 { "" } else { ".PP\n" };
-        writeln!(
-            out,
-            "{para}{}:\n.IP\n\\fB{}\\fR",
-            escape(desc),
-            escape(line)
-        )?;
+        writeln!(out, "{para}{}:\n.IP\n\\fB{}\\fR", escape(desc), escape(line))?;
     }
     for (title, body) in SECTIONS {
         render_section(out, title, body)?;
@@ -89,16 +78,8 @@ fn render_subcommands(out: &mut impl Write, cmd: &clap::Command) -> Result<()> {
     writeln!(out, ".SH COMMANDS")?;
     for sub in cmd.get_subcommands().filter(|s| !s.is_hide_set()) {
         let about = sub.get_about().map(|a| a.to_string()).unwrap_or_default();
-        writeln!(
-            out,
-            ".TP\n\\fBnetnice {}\\fR\n{}",
-            sub.get_name(),
-            escape(&about)
-        )?;
-        for arg in sub
-            .get_arguments()
-            .filter(|a| !a.is_hide_set() && !is_global(a))
-        {
+        writeln!(out, ".TP\n\\fBnetnice {}\\fR\n{}", sub.get_name(), escape(&about))?;
+        for arg in sub.get_arguments().filter(|a| !a.is_hide_set() && !is_global(a)) {
             let help = arg.get_help().map(|h| h.to_string()).unwrap_or_default();
             writeln!(out, ".RS\n.TP\n{}\n{}\n.RE", arg_label(arg), escape(&help))?;
         }
@@ -112,21 +93,11 @@ fn is_global(arg: &clap::Arg) -> bool {
 
 fn arg_label(arg: &clap::Arg) -> String {
     let takes_value = arg.get_action().takes_values();
-    let value = arg
-        .get_value_names()
-        .and_then(|v| v.first())
-        .filter(|_| takes_value);
+    let value = arg.get_value_names().and_then(|v| v.first()).filter(|_| takes_value);
     let value = value.map(|v| format!(" \\fI{v}\\fR"));
-    let possible: Vec<String> = arg
-        .get_possible_values()
-        .iter()
-        .map(|p| p.get_name().to_string())
-        .collect();
-    let choices = if possible.is_empty() || !takes_value {
-        String::new()
-    } else {
-        format!(" [{}]", possible.join("|"))
-    };
+    let possible: Vec<String> = arg.get_possible_values().iter().map(|p| p.get_name().to_string()).collect();
+    let choices =
+        if possible.is_empty() || !takes_value { String::new() } else { format!(" [{}]", possible.join("|")) };
     let mut names = Vec::new();
     if let Some(s) = arg.get_short() {
         names.push(format!("\\fB\\-{s}\\fR"));
@@ -137,12 +108,7 @@ fn arg_label(arg: &clap::Arg) -> String {
     if names.is_empty() {
         return format!("\\fI{}\\fR{choices}", arg.get_id().as_str().to_uppercase());
     }
-    format!(
-        "{}{}{}",
-        names.join(", "),
-        value.unwrap_or_default(),
-        choices
-    )
+    format!("{}{}{}", names.join(", "), value.unwrap_or_default(), choices)
 }
 
 /// Write a section. A line with a tab becomes a tagged paragraph; a line that starts with a tab is code.
@@ -178,11 +144,7 @@ fn iso_date(secs: i64) -> String {
 
 fn escape(s: &str) -> String {
     let s = s.replace('\\', "\\\\").replace('-', "\\-");
-    if s.starts_with('.') || s.starts_with('\'') {
-        format!("\\&{s}")
-    } else {
-        s
-    }
+    if s.starts_with('.') || s.starts_with('\'') { format!("\\&{s}") } else { s }
 }
 
 #[cfg(test)]
@@ -194,24 +156,11 @@ mod tests {
         let mut buf = Vec::new();
         render(&mut buf).unwrap();
         let text = String::from_utf8(buf).unwrap();
-        for s in [
-            "NAME",
-            "SYNOPSIS",
-            "OPTIONS",
-            "COMMANDS",
-            "EXIT STATUS",
-            "SEE ALSO",
-        ] {
-            assert!(
-                text.contains(&format!(".SH {s}")) || text.contains(&format!(".SH \"{s}\"")),
-                "{s}"
-            );
+        for s in ["NAME", "SYNOPSIS", "OPTIONS", "COMMANDS", "EXIT STATUS", "SEE ALSO"] {
+            assert!(text.contains(&format!(".SH {s}")) || text.contains(&format!(".SH \"{s}\"")), "{s}");
         }
         assert!(text.contains("netnice setup"));
-        assert!(
-            !text.contains("manpage"),
-            "hidden subcommand must not appear"
-        );
+        assert!(!text.contains("manpage"), "hidden subcommand must not appear");
     }
 
     #[test]

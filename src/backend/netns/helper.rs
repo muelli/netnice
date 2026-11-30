@@ -19,8 +19,7 @@ const RTF_UP: u32 = libc::RTF_UP as u32;
 pub struct Options {
     /// MTU of the tap device. None selects 65520.
     pub mtu: Option<u32>,
-    /// Do not forward host loopback ports into the namespace. That traffic does not go
-    /// through the tap device, so the limits do not apply to it.
+    /// Do not forward host loopback ports: that traffic bypasses the tap device and its limits.
     pub isolate_loopback: bool,
     /// Address in the namespace that forwards DNS queries to the host resolver.
     pub dns_forward: Option<&'static str>,

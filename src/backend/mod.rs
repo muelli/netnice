@@ -31,27 +31,15 @@ pub struct Finding {
 
 impl Finding {
     pub fn ok(text: impl Into<String>) -> Self {
-        Finding {
-            status: Status::Ok,
-            text: text.into(),
-            hint: None,
-        }
+        Finding { status: Status::Ok, text: text.into(), hint: None }
     }
 
     pub fn warn(text: impl Into<String>, hint: impl Into<String>) -> Self {
-        Finding {
-            status: Status::Warn,
-            text: text.into(),
-            hint: Some(hint.into()),
-        }
+        Finding { status: Status::Warn, text: text.into(), hint: Some(hint.into()) }
     }
 
     pub fn fail(text: impl Into<String>, hint: impl Into<String>) -> Self {
-        Finding {
-            status: Status::Fail,
-            text: text.into(),
-            hint: Some(hint.into()),
-        }
+        Finding { status: Status::Fail, text: text.into(), hint: Some(hint.into()) }
     }
 }
 
@@ -67,10 +55,6 @@ pub struct Probe {
 impl Probe {
     pub fn ready(&self) -> bool {
         self.findings.iter().all(|f| f.status != Status::Fail)
-    }
-
-    pub fn failures(&self) -> impl Iterator<Item = &Finding> {
-        self.findings.iter().filter(|f| f.status == Status::Fail)
     }
 }
 

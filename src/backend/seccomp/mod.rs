@@ -30,26 +30,16 @@ use crate::error::{Context, Error, Result};
 use crate::exec;
 
 pub fn probe() -> Probe {
-    Probe {
-        kind: BackendKind::Seccomp,
-        findings: findings(),
-        limits: false,
-    }
+    Probe { kind: BackendKind::Seccomp, findings: findings(), limits: false }
 }
 
 fn findings() -> Vec<Finding> {
     let Some(arch) = filter::NATIVE_ARCH else {
-        let text = format!(
-            "the seccomp backend does not support {}",
-            std::env::consts::ARCH
-        );
+        let text = format!("the seccomp backend does not support {}", std::env::consts::ARCH);
         return vec![Finding::fail(text, "Use --backend ebpf or --backend netns")];
     };
     let version = kernel_version();
-    let linux = version.map_or_else(
-        || "unknown Linux version".to_string(),
-        |(a, b)| format!("Linux {a}.{b}"),
-    );
+    let linux = version.map_or_else(|| "unknown Linux version".to_string(), |(a, b)| format!("Linux {a}.{b}"));
     let mut out = Vec::new();
     match version {
         Some(v) if v < (5, 9) => {
@@ -63,9 +53,7 @@ fn findings() -> Vec<Finding> {
         _ => {}
     }
     match test_filter(arch) {
-        Ok(()) => out.push(Finding::ok(format!(
-            "seccomp user notification works ({linux})"
-        ))),
+        Ok(()) => out.push(Finding::ok(format!("seccomp user notification works ({linux})"))),
         Err((text, hint)) => out.push(Finding::fail(text, hint)),
     }
     out
@@ -87,10 +75,7 @@ fn test_filter(arch: u32) -> std::result::Result<(), (String, String)> {
     }
     if pid < 0 {
         let err = io::Error::last_os_error();
-        return Err((
-            format!("cannot fork to test seccomp: {err}"),
-            "Try again".into(),
-        ));
+        return Err((format!("cannot fork to test seccomp: {err}"), "Try again".into()));
     }
     let status = exec::wait_pid(pid).map_err(|e| (e.to_string(), "Try again".to_string()))?;
     match (status.code(), status.signal()) {
@@ -119,19 +104,13 @@ fn seccomp_problem(errno: c_int) -> (String, String) {
             "a security policy blocks seccomp(2)".to_string(),
             "Permit seccomp(2) in the profile of the container or sandbox, or use --backend netns",
         ),
-        e => (
-            format!("seccomp(2) fails: {}", io::Error::from_raw_os_error(e)),
-            "Use --backend ebpf or netns",
-        ),
+        e => (format!("seccomp(2) fails: {}", io::Error::from_raw_os_error(e)), "Use --backend ebpf or netns"),
     };
     (text, hint.to_string())
 }
 
 fn no_new_privs_problem() -> (String, String) {
-    (
-        "cannot set no_new_privs with prctl(2)".into(),
-        "Use --backend ebpf or netns".into(),
-    )
+    ("cannot set no_new_privs with prctl(2)".into(), "Use --backend ebpf or netns".into())
 }
 
 fn kernel_version() -> Option<(u32, u32)> {
@@ -153,11 +132,8 @@ fn parse_version(release: &str) -> Option<(u32, u32)> {
 
 pub fn run(args: &RunArgs) -> Result<ExitStatus> {
     let arch = filter::NATIVE_ARCH.ok_or_else(|| {
-        Error::new(format!(
-            "the seccomp backend does not support {}",
-            std::env::consts::ARCH
-        ))
-        .hint("Use --backend ebpf or --backend netns")
+        Error::new(format!("the seccomp backend does not support {}", std::env::consts::ARCH))
+            .hint("Use --backend ebpf or --backend netns")
     })?;
     let prog = filter::program(arch, args.block_io_uring);
     let (ours, theirs) = socket_pair().context("cannot create a socket pair")?;
@@ -172,9 +148,7 @@ pub fn run(args: &RunArgs) -> Result<ExitStatus> {
     let child = match spawned {
         Ok(child) => child,
         Err(e) => {
-            return Err(
-                setup_error(&ours).unwrap_or_else(|| exec::spawn_error(cmd.get_program(), e))
-            );
+            return Err(setup_error(&ours).unwrap_or_else(|| exec::spawn_error(cmd.get_program(), e)));
         }
     };
     let pid = child.id() as libc::pid_t;
@@ -234,10 +208,7 @@ fn child_setup(prog: &[libc::sock_filter], sock: RawFd) -> io::Result<()> {
 }
 
 fn send(sock: RawFd, msg: [c_int; 2], fd: Option<RawFd>) -> io::Result<()> {
-    let mut iov = libc::iovec {
-        iov_base: msg.as_ptr().cast_mut().cast(),
-        iov_len: size_of_val(&msg),
-    };
+    let mut iov = libc::iovec { iov_base: msg.as_ptr().cast_mut().cast(), iov_len: size_of_val(&msg) };
     let mut buf = CmsgBuf([0; 64]);
     // SAFETY: a zeroed msghdr is valid.
     let mut hdr: libc::msghdr = unsafe { std::mem::zeroed() };
@@ -270,10 +241,7 @@ fn send(sock: RawFd, msg: [c_int; 2], fd: Option<RawFd>) -> io::Result<()> {
 /// Read the message of the child without waiting. Return the step, the errno and the fd.
 fn receive(sock: &OwnedFd) -> io::Result<(c_int, c_int, Option<OwnedFd>)> {
     let mut msg = [0 as c_int; 2];
-    let mut iov = libc::iovec {
-        iov_base: msg.as_mut_ptr().cast(),
-        iov_len: size_of_val(&msg),
-    };
+    let mut iov = libc::iovec { iov_base: msg.as_mut_ptr().cast(), iov_len: size_of_val(&msg) };
     let mut buf = CmsgBuf([0; 64]);
     // SAFETY: a zeroed msghdr is valid.
     let mut hdr: libc::msghdr = unsafe { std::mem::zeroed() };
@@ -291,10 +259,7 @@ fn receive(sock: &OwnedFd) -> io::Result<(c_int, c_int, Option<OwnedFd>)> {
     // SAFETY: the kernel filled the control buffer; CMSG_* stay inside it.
     unsafe {
         let cmsg = libc::CMSG_FIRSTHDR(&hdr);
-        if !cmsg.is_null()
-            && (*cmsg).cmsg_level == libc::SOL_SOCKET
-            && (*cmsg).cmsg_type == libc::SCM_RIGHTS
-        {
+        if !cmsg.is_null() && (*cmsg).cmsg_level == libc::SOL_SOCKET && (*cmsg).cmsg_type == libc::SCM_RIGHTS {
             let raw = libc::CMSG_DATA(cmsg).cast::<c_int>().read_unaligned();
             fd = Some(OwnedFd::from_raw_fd(raw));
         }
@@ -319,24 +284,13 @@ fn setup_error(sock: &OwnedFd) -> Option<Error> {
         (STEP_NO_NEW_PRIVS, _, _) => no_new_privs_problem(),
         (_, err, _) => seccomp_problem(err),
     };
-    Some(
-        Error::new(text)
-            .hint(hint)
-            .hint("Run `netnice check` for details"),
-    )
+    Some(Error::new(text).hint(hint).hint("Run `netnice check` for details"))
 }
 
 fn socket_pair() -> io::Result<(OwnedFd, OwnedFd)> {
     let mut fds = [0 as c_int; 2];
     // SAFETY: `fds` has room for two fds.
-    let rc = unsafe {
-        libc::socketpair(
-            libc::AF_UNIX,
-            libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC,
-            0,
-            fds.as_mut_ptr(),
-        )
-    };
+    let rc = unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC, 0, fds.as_mut_ptr()) };
     if rc != 0 {
         return Err(io::Error::last_os_error());
     }
@@ -370,11 +324,7 @@ mod tests {
     fn probe_is_fast() {
         let start = std::time::Instant::now();
         let p = probe();
-        assert!(
-            start.elapsed() < std::time::Duration::from_millis(500),
-            "{:?}",
-            start.elapsed()
-        );
+        assert!(start.elapsed() < std::time::Duration::from_millis(500), "{:?}", start.elapsed());
         assert!(!p.findings.is_empty());
     }
 }

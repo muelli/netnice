@@ -10,14 +10,8 @@ use std::sync::atomic::{AtomicI32, Ordering};
 use crate::error::{Context, EXIT_CANNOT_RUN, EXIT_NOT_FOUND, Error, Result};
 
 /// netnice forwards these signals to the child.
-pub const FORWARDED_SIGNALS: [libc::c_int; 6] = [
-    libc::SIGINT,
-    libc::SIGTERM,
-    libc::SIGHUP,
-    libc::SIGQUIT,
-    libc::SIGUSR1,
-    libc::SIGUSR2,
-];
+pub const FORWARDED_SIGNALS: [libc::c_int; 6] =
+    [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT, libc::SIGUSR1, libc::SIGUSR2];
 
 static TARGET: AtomicI32 = AtomicI32::new(0);
 
@@ -74,12 +68,10 @@ pub fn spawn_error(program: &OsStr, err: io::Error) -> Error {
         io::ErrorKind::NotFound => Error::new(format!("command not found: {name}"))
             .code(EXIT_NOT_FOUND)
             .hint("Check the spelling and your PATH"),
-        io::ErrorKind::PermissionDenied => Error::new(format!("cannot run {name}"))
-            .with_source(err)
-            .code(EXIT_CANNOT_RUN),
-        _ => Error::new(format!("cannot start {name}"))
-            .with_source(err)
-            .code(EXIT_CANNOT_RUN),
+        io::ErrorKind::PermissionDenied => {
+            Error::new(format!("cannot run {name}")).with_source(err).code(EXIT_CANNOT_RUN)
+        }
+        _ => Error::new(format!("cannot start {name}")).with_source(err).code(EXIT_CANNOT_RUN),
     }
 }
 

@@ -22,12 +22,7 @@ pub const EXIT_NOT_FOUND: i32 = 127;
 
 impl Error {
     pub fn new(msg: impl Into<String>) -> Self {
-        Error {
-            msg: msg.into(),
-            hints: Vec::new(),
-            code: EXIT_FAILURE,
-            source: None,
-        }
+        Error { msg: msg.into(), hints: Vec::new(), code: EXIT_FAILURE, source: None }
     }
 
     /// Set the exit status of netnice for this error.

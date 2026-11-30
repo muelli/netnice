@@ -14,11 +14,7 @@ pub const NATIVE_ARCH: Option<u32> = Some(0xc000_003e);
 pub const NATIVE_ARCH: Option<u32> = Some(0xc000_00b7);
 #[cfg(target_arch = "riscv64")]
 pub const NATIVE_ARCH: Option<u32> = Some(0xc000_00f3);
-#[cfg(not(any(
-    target_arch = "x86_64",
-    target_arch = "aarch64",
-    target_arch = "riscv64"
-)))]
+#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "riscv64")))]
 pub const NATIVE_ARCH: Option<u32> = None;
 
 /// x32 system calls use the x86_64 arch value. Their numbers have this bit.
@@ -55,11 +51,7 @@ enum Op {
 /// Build the filter: notify for socket(AF_INET or AF_INET6), else allow.
 /// With `block_io_uring`, io_uring_setup fails with ENOSYS.
 pub fn program(arch: u32, block_io_uring: bool) -> Vec<sock_filter> {
-    let mut ops = vec![
-        Op::Load(ARCH),
-        Op::Jeq(arch, To::Next, To::Allow),
-        Op::Load(NR),
-    ];
+    let mut ops = vec![Op::Load(ARCH), Op::Jeq(arch, To::Next, To::Allow), Op::Load(NR)];
     ops.extend(numbers(libc::SYS_socket).map(|nr| Op::Jeq(nr, To::Domain, To::Next)));
     if block_io_uring {
         ops.extend(numbers(libc::SYS_io_uring_setup).map(|nr| Op::Jeq(nr, To::Enosys, To::Next)));
@@ -86,22 +78,12 @@ pub fn program(arch: u32, block_io_uring: bool) -> Vec<sock_filter> {
         };
         u8::try_from(dest - at - 1).expect("the filter is short")
     };
-    let stmt = |code, k| sock_filter {
-        code,
-        jt: 0,
-        jf: 0,
-        k,
-    };
+    let stmt = |code, k| sock_filter { code, jt: 0, jf: 0, k };
     ops.iter()
         .enumerate()
         .map(|(at, op)| match *op {
             Op::Load(k) => stmt(LD_ABS, k),
-            Op::Jeq(k, t, f) => sock_filter {
-                code: JEQ_K,
-                jt: jump(at, t),
-                jf: jump(at, f),
-                k,
-            },
+            Op::Jeq(k, t, f) => sock_filter { code: JEQ_K, jt: jump(at, t), jf: jump(at, f), k },
             Op::Ret(k) => stmt(RET_K, k),
         })
         .collect()
@@ -131,10 +113,7 @@ pub fn install(prog: &[sock_filter]) -> Result<RawFd, (c_int, c_int)> {
     if unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } != 0 {
         return Err((STEP_NO_NEW_PRIVS, errno()));
     }
-    let fprog = libc::sock_fprog {
-        len: prog.len() as u16,
-        filter: prog.as_ptr().cast_mut(),
-    };
+    let fprog = libc::sock_fprog { len: prog.len() as u16, filter: prog.as_ptr().cast_mut() };
     // SAFETY: `fprog` points to a valid program, and the kernel copies it.
     let fd = unsafe {
         libc::syscall(
@@ -151,9 +130,7 @@ pub fn install(prog: &[sock_filter]) -> Result<RawFd, (c_int, c_int)> {
 }
 
 pub fn errno() -> c_int {
-    io::Error::last_os_error()
-        .raw_os_error()
-        .unwrap_or(libc::EIO)
+    io::Error::last_os_error().raw_os_error().unwrap_or(libc::EIO)
 }
 
 #[cfg(test)]
@@ -188,31 +165,13 @@ mod tests {
         let p = program(ARCH_VALUE, false);
         let socket = nr(libc::SYS_socket);
         let inet = libc::AF_INET as u64;
-        assert_eq!(
-            eval(&p, ARCH_VALUE, socket, inet),
-            libc::SECCOMP_RET_USER_NOTIF
-        );
-        assert_eq!(
-            eval(&p, ARCH_VALUE, socket, libc::AF_INET6 as u64),
-            libc::SECCOMP_RET_USER_NOTIF
-        );
-        assert_eq!(
-            eval(&p, ARCH_VALUE, socket, (7 << 32) | inet),
-            libc::SECCOMP_RET_USER_NOTIF
-        );
-        assert_eq!(
-            eval(&p, ARCH_VALUE, socket, libc::AF_UNIX as u64),
-            libc::SECCOMP_RET_ALLOW
-        );
-        assert_eq!(
-            eval(&p, ARCH_VALUE, socket, libc::AF_NETLINK as u64),
-            libc::SECCOMP_RET_ALLOW
-        );
+        assert_eq!(eval(&p, ARCH_VALUE, socket, inet), libc::SECCOMP_RET_USER_NOTIF);
+        assert_eq!(eval(&p, ARCH_VALUE, socket, libc::AF_INET6 as u64), libc::SECCOMP_RET_USER_NOTIF);
+        assert_eq!(eval(&p, ARCH_VALUE, socket, (7 << 32) | inet), libc::SECCOMP_RET_USER_NOTIF);
+        assert_eq!(eval(&p, ARCH_VALUE, socket, libc::AF_UNIX as u64), libc::SECCOMP_RET_ALLOW);
+        assert_eq!(eval(&p, ARCH_VALUE, socket, libc::AF_NETLINK as u64), libc::SECCOMP_RET_ALLOW);
         assert_eq!(eval(&p, 0x4000_0003, socket, inet), libc::SECCOMP_RET_ALLOW);
-        assert_eq!(
-            eval(&p, ARCH_VALUE, nr(libc::SYS_getpid), inet),
-            libc::SECCOMP_RET_ALLOW
-        );
+        assert_eq!(eval(&p, ARCH_VALUE, nr(libc::SYS_getpid), inet), libc::SECCOMP_RET_ALLOW);
     }
 
     #[test]
@@ -233,9 +192,6 @@ mod tests {
     fn x32_socket_is_notified() {
         let p = program(ARCH_VALUE, false);
         let x32 = 41 | X32_SYSCALL_BIT;
-        assert_eq!(
-            eval(&p, ARCH_VALUE, x32, libc::AF_INET as u64),
-            libc::SECCOMP_RET_USER_NOTIF
-        );
+        assert_eq!(eval(&p, ARCH_VALUE, x32, libc::AF_INET as u64), libc::SECCOMP_RET_USER_NOTIF);
     }
 }

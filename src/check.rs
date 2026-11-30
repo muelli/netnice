@@ -15,11 +15,7 @@ pub fn run(args: &CheckArgs) -> Result<i32> {
     let color = std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none();
     let mut out = std::io::stdout().lock();
     for p in &probes {
-        let state = if p.ready() {
-            paint(color, "32", "ready")
-        } else {
-            paint(color, "31", "not ready")
-        };
+        let state = if p.ready() { paint(color, "32", "ready") } else { paint(color, "31", "not ready") };
         writeln!(out, "{:<8} {state}", p.kind.name())?;
         print_findings(&mut out, color, &p.findings)?;
     }
@@ -28,17 +24,10 @@ pub fn run(args: &CheckArgs) -> Result<i32> {
         print_findings(&mut out, color, &crate::setup::check_interface(iface))?;
     }
     let first = probes.iter().find(|p| p.ready()).map(|p| p.kind.name());
-    let limits = probes
-        .iter()
-        .find(|p| p.ready() && p.limits)
-        .map(|p| p.kind.name());
+    let limits = probes.iter().find(|p| p.ready() && p.limits).map(|p| p.kind.name());
     writeln!(out)?;
     writeln!(out, "auto selects: {}", first.unwrap_or("nothing"))?;
-    writeln!(
-        out,
-        "with --down-limit or --up-limit: {}",
-        limits.unwrap_or("nothing")
-    )?;
+    writeln!(out, "with --down-limit or --up-limit: {}", limits.unwrap_or("nothing"))?;
     Ok(if first.is_some() { 0 } else { 1 })
 }
 
@@ -58,9 +47,5 @@ fn print_findings(out: &mut impl Write, color: bool, findings: &[backend::Findin
 }
 
 fn paint(color: bool, code: &str, text: &str) -> String {
-    if color {
-        format!("\x1b[{code}m{text}\x1b[0m")
-    } else {
-        text.to_string()
-    }
+    if color { format!("\x1b[{code}m{text}\x1b[0m") } else { text.to_string() }
 }

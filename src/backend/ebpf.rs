@@ -41,9 +41,7 @@ pub fn bpf_dir() -> PathBuf {
 }
 
 fn env_path(var: &str, default: &str) -> PathBuf {
-    std::env::var_os(var)
-        .filter(|v| !v.is_empty())
-        .map_or_else(|| default.into(), PathBuf::from)
+    std::env::var_os(var).filter(|v| !v.is_empty()).map_or_else(|| default.into(), PathBuf::from)
 }
 
 /// Content of the state file. One `key=value` per line.
@@ -70,10 +68,7 @@ impl State {
             self.cgroup_root.display(),
             self.bpf_dir.display(),
             self.programs.join(" ")
-        ) + &self
-            .interface
-            .as_ref()
-            .map_or(String::new(), |i| format!("interface={i}\n"))
+        ) + &self.interface.as_ref().map_or(String::new(), |i| format!("interface={i}\n"))
     }
 
     pub fn parse(text: &str) -> std::result::Result<State, String> {
@@ -124,9 +119,7 @@ pub fn parse_cgroup2_mount(mountinfo: &str) -> Option<PathBuf> {
         if right.split(' ').next()? != "cgroup2" {
             return None;
         }
-        left.split(' ')
-            .nth(4)
-            .map(|m| PathBuf::from(OsString::from_vec(unescape_octal(m))))
+        left.split(' ').nth(4).map(|m| PathBuf::from(OsString::from_vec(unescape_octal(m))))
     })
 }
 
@@ -136,15 +129,10 @@ fn unescape_octal(s: &str) -> Vec<u8> {
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
-        let oct = b
-            .get(i + 1..i + 4)
-            .filter(|d| d.iter().all(|c| (b'0'..=b'7').contains(c)));
+        let oct = b.get(i + 1..i + 4).filter(|d| d.iter().all(|c| (b'0'..=b'7').contains(c)));
         match oct {
             Some(d) if b[i] == b'\\' => {
-                out.push(
-                    d.iter()
-                        .fold(0u8, |acc, c| acc.wrapping_mul(8) + (c - b'0')),
-                );
+                out.push(d.iter().fold(0u8, |acc, c| acc.wrapping_mul(8) + (c - b'0')));
                 i += 4;
             }
             _ => {
@@ -163,8 +151,7 @@ pub fn cgroup2_mount() -> Option<PathBuf> {
 }
 
 fn is_executable(path: &Path) -> bool {
-    path.metadata()
-        .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    path.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
 /// Find `name` in PATH, then in `extra`. Return the first executable file.
@@ -194,36 +181,20 @@ pub fn resolve_command(program: &OsStr, path_var: Option<&OsStr>) -> io::Result<
     let default = OsStr::new("/usr/local/bin:/usr/bin:/bin");
     let mut found = false;
     for dir in std::env::split_paths(path_var.unwrap_or(default)) {
-        let dir = if dir.as_os_str().is_empty() {
-            PathBuf::from(".")
-        } else {
-            dir
-        };
+        let dir = if dir.as_os_str().is_empty() { PathBuf::from(".") } else { dir };
         let p = dir.join(program);
         if is_executable(&p) {
             return Ok(p);
         }
         found |= p.is_file();
     }
-    Err(if found {
-        denied()
-    } else {
-        io::ErrorKind::NotFound.into()
-    })
+    Err(if found { denied() } else { io::ErrorKind::NotFound.into() })
 }
 
 /// Arguments for systemd-run. The unit name starts with "netnice-", so the eBPF programs match it.
 pub fn systemd_run_args(unit: &str, command: &[OsString]) -> Vec<OsString> {
-    let mut v: Vec<OsString> = [
-        "--user",
-        "--scope",
-        "--collect",
-        "--quiet",
-        "--slice=netnice",
-    ]
-    .into_iter()
-    .map(OsString::from)
-    .collect();
+    let mut v: Vec<OsString> =
+        ["--user", "--scope", "--collect", "--quiet", "--slice=netnice"].into_iter().map(OsString::from).collect();
     v.push(format!("--unit={unit}").into());
     v.push("--".into());
     v.extend(command.iter().cloned());
@@ -236,9 +207,7 @@ fn random_hex() -> String {
     let read = std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut buf));
     if let Err(e) = read {
         log::debug!("cannot read /dev/urandom ({e}); using the clock");
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.subsec_nanos());
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
         buf = nanos.to_le_bytes();
     }
     buf.iter().map(|b| format!("{b:02x}")).collect()
@@ -254,17 +223,11 @@ fn read_state(path: &Path) -> std::result::Result<State, Finding> {
             ));
         }
         Err(e) => {
-            return Err(Finding::fail(
-                format!("cannot read {}: {e}", path.display()),
-                SETUP_HINT,
-            ));
+            return Err(Finding::fail(format!("cannot read {}: {e}", path.display()), SETUP_HINT));
         }
     };
     let st = State::parse(&text).map_err(|e| {
-        Finding::fail(
-            format!("bad state file {}: {e}", path.display()),
-            "Run `sudo netnice setup` again",
-        )
+        Finding::fail(format!("bad state file {}: {e}", path.display()), "Run `sudo netnice setup` again")
     })?;
     match boot_id() {
         Ok(id) if id == st.boot_id => Ok(st),
@@ -272,10 +235,7 @@ fn read_state(path: &Path) -> std::result::Result<State, Finding> {
             "eBPF hook was installed before the last reboot, so it is gone",
             "Run `sudo netnice setup`, or `sudo netnice setup --persist` to install it at each boot",
         )),
-        Err(e) => Err(Finding::fail(
-            format!("cannot read {BOOT_ID}: {e}"),
-            "Mount /proc",
-        )),
+        Err(e) => Err(Finding::fail(format!("cannot read {BOOT_ID}: {e}"), "Mount /proc")),
     }
 }
 
@@ -289,49 +249,29 @@ fn no_ebpf_hint() -> &'static str {
 }
 
 fn hook_findings(st: &State, out: &mut Vec<Finding>) {
-    out.push(Finding::ok(format!(
-        "eBPF hook installed on {} ({})",
-        st.cgroup_root.display(),
-        st.programs.join(", ")
-    )));
+    out.push(Finding::ok(format!("eBPF hook installed on {} ({})", st.cgroup_root.display(), st.programs.join(", "))));
     let missing: Vec<&str> = ["connect4", "connect6", "sendmsg4", "sendmsg6"]
         .into_iter()
         .filter(|p| !st.programs.iter().any(|q| q == p))
         .collect();
     if !missing.is_empty() {
         out.push(Finding::warn(
-            format!(
-                "the kernel did not accept {}: some sockets get no DSCP mark",
-                missing.join(", ")
-            ),
+            format!("the kernel did not accept {}: some sockets get no DSCP mark", missing.join(", ")),
             "Use a newer kernel. SO_PRIORITY still works",
         ));
     }
     if let Some(mount) = cgroup2_mount().filter(|m| *m != st.cgroup_root) {
         out.push(Finding::warn(
-            format!(
-                "hook covers {} only, not all of {}",
-                st.cgroup_root.display(),
-                mount.display()
-            ),
+            format!("hook covers {} only, not all of {}", st.cgroup_root.display(), mount.display()),
             "Run `sudo netnice setup` without NETNICE_CGROUP_ROOT",
         ));
     }
     // SAFETY: geteuid(2) has no failure modes.
     if unsafe { libc::geteuid() } == 0 {
-        let lost: Vec<&str> = st
-            .programs
-            .iter()
-            .filter(|p| !st.bpf_dir.join(p).exists())
-            .map(String::as_str)
-            .collect();
+        let lost: Vec<&str> = st.programs.iter().filter(|p| !st.bpf_dir.join(p).exists()).map(String::as_str).collect();
         if !lost.is_empty() {
             out.push(Finding::fail(
-                format!(
-                    "pins missing in {}: {}",
-                    st.bpf_dir.display(),
-                    lost.join(", ")
-                ),
+                format!("pins missing in {}: {}", st.bpf_dir.display(), lost.join(", ")),
                 SETUP_HINT,
             ));
         }
@@ -342,15 +282,11 @@ fn systemd_findings(out: &mut Vec<Finding>) {
     match which("systemd-run", &[]) {
         Some(p) => log::debug!("found {}", p.display()),
         None => {
-            out.push(Finding::fail(
-                "systemd-run not found",
-                "Install systemd, or use --backend seccomp",
-            ));
+            out.push(Finding::fail("systemd-run not found", "Install systemd, or use --backend seccomp"));
             return;
         }
     }
-    let private =
-        std::env::var_os("XDG_RUNTIME_DIR").map(|d| Path::new(&d).join("systemd/private"));
+    let private = std::env::var_os("XDG_RUNTIME_DIR").map(|d| Path::new(&d).join("systemd/private"));
     let bus = std::env::var_os("DBUS_SESSION_BUS_ADDRESS").filter(|v| !v.is_empty());
     if private.as_deref().is_some_and(Path::exists) || bus.is_some() {
         out.push(Finding::ok("systemd user manager reachable"));
@@ -373,21 +309,16 @@ pub fn probe() -> Probe {
         Err(f) => findings.push(f),
     }
     systemd_findings(&mut findings);
-    Probe {
-        kind: BackendKind::Ebpf,
-        findings,
-        limits: false,
-    }
+    Probe { kind: BackendKind::Ebpf, findings, limits: false }
 }
 
 pub fn run(args: &RunArgs) -> Result<ExitStatus> {
     let program = &args.command[0];
-    let resolved = resolve_command(program, std::env::var_os("PATH").as_deref())
-        .map_err(|e| exec::spawn_error(program, e))?;
+    let resolved =
+        resolve_command(program, std::env::var_os("PATH").as_deref()).map_err(|e| exec::spawn_error(program, e))?;
     log::debug!("COMMAND is {}", resolved.display());
-    let systemd_run = which("systemd-run", &[]).ok_or_else(|| {
-        Error::new("systemd-run not found").hint("Install systemd, or use --backend seccomp")
-    })?;
+    let systemd_run = which("systemd-run", &[])
+        .ok_or_else(|| Error::new("systemd-run not found").hint("Install systemd, or use --backend seccomp"))?;
     let unit = format!("netnice-{}-{}", std::process::id(), random_hex());
     let mut cmd = Command::new(systemd_run);
     cmd.args(systemd_run_args(&unit, &args.command));
@@ -431,16 +362,10 @@ mod tests {
 30 23 0:26 / /sys/fs/cgroup ro,nosuid shared:4 - tmpfs tmpfs ro,mode=755
 40 30 0:35 / /sys/fs/cgroup/unified rw,relatime shared:5 - cgroup2 cgroup2 rw
 ";
-        assert_eq!(
-            parse_cgroup2_mount(text),
-            Some("/sys/fs/cgroup/unified".into())
-        );
+        assert_eq!(parse_cgroup2_mount(text), Some("/sys/fs/cgroup/unified".into()));
         let escaped = "40 30 0:35 / /mnt/my\\040cg rw - cgroup2 cgroup2 rw\n";
         assert_eq!(parse_cgroup2_mount(escaped), Some("/mnt/my cg".into()));
-        assert_eq!(
-            parse_cgroup2_mount("1 2 0:1 / /x rw - tmpfs tmpfs rw\n"),
-            None
-        );
+        assert_eq!(parse_cgroup2_mount("1 2 0:1 / /x rw - tmpfs tmpfs rw\n"), None);
     }
 
     #[test]
@@ -475,11 +400,7 @@ mod tests {
     #[test]
     fn resolves_commands() {
         let path = OsStr::new("/nonexistent:/bin:/usr/bin");
-        assert!(
-            resolve_command(OsStr::new("sh"), Some(path))
-                .unwrap()
-                .ends_with("sh")
-        );
+        assert!(resolve_command(OsStr::new("sh"), Some(path)).unwrap().ends_with("sh"));
         let err = resolve_command(OsStr::new("netnice-no-such-cmd"), Some(path)).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::NotFound);
         let err = resolve_command(OsStr::new("/nonexistent/x"), None).unwrap_err();
