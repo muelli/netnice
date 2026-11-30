@@ -2,3 +2,8 @@ target/
 .claude/
 /dist/
 /_site/
+/debian/.debhelper/
+/debian/netnice/
+/debian/files
+/debian/*.substvars
+/debian/debhelper-build-stamp
