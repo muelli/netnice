@@ -135,10 +135,10 @@ install -m 0755 netnice-@VERSION@-x86_64-unknown-linux-musl/netnice ~/.local/bin
   <p>Without clang, add <code>--no-default-features</code>. This removes the ebpf backend.</p>
 
   <h3>One-time setup for the ebpf backend</h3>
-<pre><code>sudo netnice setup                    <span class="c"># install the eBPF hook</span>
-sudo netnice setup --interface eth0   <span class="c"># also install cake (diffserv4) on eth0</span>
-sudo netnice setup --persist          <span class="c"># also run the setup at boot</span>
-sudo netnice teardown                 <span class="c"># remove it again</span></code></pre>
+<pre><code>sudo netnice setup                                     <span class="c"># install the eBPF hook</span>
+sudo netnice setup --interface eth0 --bandwidth 37mbit <span class="c"># also shape eth0 (upload 40 Mbit/s)</span>
+sudo netnice setup --persist                           <span class="c"># also run the setup at boot</span>
+sudo netnice teardown                                  <span class="c"># remove it again</span></code></pre>
 
   <h2 id="usage">Usage</h2>
 <pre><code>netnice check                                 <span class="c"># show which backends work here</span>

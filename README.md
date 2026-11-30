@@ -43,11 +43,10 @@ an interface. It exits with status 0 if a backend works, else 1.
 ## Setup and teardown (ebpf backend)
 
 ```sh
-sudo netnice setup                              # install the eBPF hook
-sudo netnice setup --interface eth0             # also install cake (diffserv4) on eth0
-sudo netnice setup --interface eth0 --qdisc prio
-sudo netnice setup --persist                    # also run setup at boot (systemd unit)
-sudo netnice teardown --interface eth0          # remove the hook and the root qdisc of eth0
+sudo netnice setup                                       # install the eBPF hook
+sudo netnice setup --interface eth0 --bandwidth 37mbit   # also shape eth0 with cake (upload 40 Mbit/s)
+sudo netnice setup --persist                             # also run setup at boot (systemd unit)
+sudo netnice teardown --interface eth0                   # remove the hook and the root qdisc of eth0
 ```
 
 `--qdisc` is `cake` (default), `prio`, or `none`, and needs `--interface`.
