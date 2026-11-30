@@ -1,3 +1,11 @@
+netnice (0.1.0~rc2) unstable; urgency=medium
+
+  * Add Debian packages, nightly packages and a signed APT repository.
+  * Add TCP-LP, so that TCP uploads give way to other traffic.
+  * Add setup --bandwidth, so that cake can shape the upload locally.
+
+ -- Tobias Mueller <muelli@cryptobitch.de>  Mon, 30 Nov 2026 23:11:25 +0000
+
 netnice (0.1.0~rc1) unstable; urgency=medium
 
   * Initial release candidate.

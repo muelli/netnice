@@ -194,27 +194,27 @@ Debian version like `0.1.0~rc1+git20261130190000.9cbaabf7`, but
 `netnice --version` shows the version in `Cargo.toml`.
 
 Each release also has a `.deb` file for amd64 and arm64, with the same binary
-as the tarball. Install it with `sudo apt install ./netnice-0.1.0-rc1-amd64.deb`.
+as the tarball. Install it with `sudo apt install ./netnice-0.1.0-rc2-amd64.deb`.
 
 ### Release binaries
 
 Static binaries for x86_64 and aarch64 are on the
 [releases page](https://github.com/muelli/netnice/releases). Download one,
-verify it, then unpack it. Replace `0.1.0-rc1` with the version you want. On
+verify it, then unpack it. Replace `0.1.0-rc2` with the version you want. On
 aarch64, write `aarch64` instead of `x86_64`. The
 [website](https://muelli.github.io/netnice/#binaries) shows these commands
 for the newest version.
 
 ```sh
-gh release download v0.1.0-rc1 --repo muelli/netnice --pattern 'netnice-0.1.0-rc1-x86_64-unknown-linux-musl.tar.gz*'
+gh release download v0.1.0-rc2 --repo muelli/netnice --pattern 'netnice-0.1.0-rc2-x86_64-unknown-linux-musl.tar.gz*'
 cosign verify-blob \
-  --bundle netnice-0.1.0-rc1-x86_64-unknown-linux-musl.tar.gz.sigstore.json \
+  --bundle netnice-0.1.0-rc2-x86_64-unknown-linux-musl.tar.gz.sigstore.json \
   --certificate-identity-regexp '^https://github\.com/muelli/netnice/\.github/workflows/release\.yml@refs/tags/v' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  netnice-0.1.0-rc1-x86_64-unknown-linux-musl.tar.gz
-gh attestation verify netnice-0.1.0-rc1-x86_64-unknown-linux-musl.tar.gz --repo muelli/netnice
-tar xzf netnice-0.1.0-rc1-x86_64-unknown-linux-musl.tar.gz
-install -m 0755 netnice-0.1.0-rc1-x86_64-unknown-linux-musl/netnice ~/.local/bin/
+  netnice-0.1.0-rc2-x86_64-unknown-linux-musl.tar.gz
+gh attestation verify netnice-0.1.0-rc2-x86_64-unknown-linux-musl.tar.gz --repo muelli/netnice
+tar xzf netnice-0.1.0-rc2-x86_64-unknown-linux-musl.tar.gz
+install -m 0755 netnice-0.1.0-rc2-x86_64-unknown-linux-musl/netnice ~/.local/bin/
 ```
 
 `SHA256SUMS` has its own `.sigstore.json` bundle. Verify it the same way, then
@@ -250,7 +250,7 @@ and linker versions. To reproduce a release on Ubuntu 24.04:
 ```sh
 git clone https://github.com/muelli/netnice
 cd netnice
-git checkout v0.1.0-rc1
+git checkout v0.1.0-rc2
 sudo apt-get install clang-18
 rustup target add x86_64-unknown-linux-musl
 env CLANG=clang-18 scripts/build-release.sh x86_64-unknown-linux-musl
