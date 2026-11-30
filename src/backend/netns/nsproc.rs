@@ -286,10 +286,10 @@ fn loopback_up() -> bool {
         let mut ifr: libc::ifreq = std::mem::zeroed();
         ifr.ifr_name[0] = b'l' as libc::c_char;
         ifr.ifr_name[1] = b'o' as libc::c_char;
-        let mut ok = libc::ioctl(fd, libc::SIOCGIFFLAGS, &mut ifr) == 0;
+        let mut ok = libc::ioctl(fd, libc::SIOCGIFFLAGS as libc::Ioctl, &mut ifr) == 0;
         if ok {
             ifr.ifr_ifru.ifru_flags |= libc::IFF_UP as libc::c_short;
-            ok = libc::ioctl(fd, libc::SIOCSIFFLAGS, &ifr) == 0;
+            ok = libc::ioctl(fd, libc::SIOCSIFFLAGS as libc::Ioctl, &ifr) == 0;
         }
         let e = errno();
         libc::close(fd);
