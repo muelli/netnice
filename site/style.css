@@ -101,6 +101,22 @@ pre {
 }
 pre .c { color: var(--muted); }
 
+/* One click selects the whole block. Copying needs JavaScript, which this site does not use. */
+pre.copy code { user-select: all; -webkit-user-select: all; cursor: copy; }
+pre.copy code::before {
+  content: "select all";
+  display: block;
+  width: max-content;
+  margin: -0.35rem -0.55rem 0.25rem auto;
+  padding: 0 0.5em;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--muted);
+  font: 0.75rem/1.7 var(--sans);
+}
+pre.copy code:hover::before { color: var(--accent); border-color: var(--accent); }
+
 .backends { display: grid; gap: 1rem; grid-template-columns: 1fr; margin: 0 0 1rem; padding: 0; list-style: none; }
 .backends > li {
   margin: 0;

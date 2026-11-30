@@ -84,7 +84,7 @@
   <p>The <a href="https://github.com/muelli/netnice/releases">releases page</a> has static
     binaries for x86_64 and aarch64. Each tarball also has the man page and completions
     for bash, zsh and fish. Verify the cosign signature before you unpack:</p>
-<pre><code>V=0.1.0 T=x86_64-unknown-linux-musl
+<pre class="copy"><code title="Click to select the whole block, then copy it">V=0.1.0 T=x86_64-unknown-linux-musl
 cosign verify-blob \
   --bundle netnice-$V-$T.tar.gz.sigstore.json \
   --certificate-identity-regexp '^https://github\.com/muelli/netnice/\.github/workflows/release\.yml@refs/tags/v' \
