@@ -7,3 +7,4 @@ target/
 /debian/files
 /debian/*.substvars
 /debian/debhelper-build-stamp
+__pycache__/
