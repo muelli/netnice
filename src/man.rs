@@ -51,9 +51,9 @@ const SECTIONS: &[(&str, &str)] = &[
          remote sender, not CS1. To slow down a download, use \\-\\-down\\-limit.\n\
          netnice also sets the TCP congestion control of COMMAND to TCP\\-LP (lp, kernel module \
          tcp_lp). A TCP\\-LP sender watches the delay of its packets. When a queue fills, the delay \
-         grows, and TCP\\-LP sends less. Thus the TCP uploads of COMMAND give way to other traffic \
-         by themselves, wherever the queue is: also in a router that ignores the marks. TCP\\-LP \
-         needs no rate. It has an effect only on TCP connections, and only in the upload \
+         grows, and TCP\\-LP sends less. In an end\\-to\\-end experiment (docs/proof.md), TCP\\-LP had \
+         no measurable effect when the queue was in the router. Do not rely on it alone; shape \
+         the upload with netnice setup \\-\\-bandwidth. TCP\\-LP has an effect only on TCP connections, and only in the upload \
          direction. It has no effect on downloads, UDP or QUIC. The netns backend cannot set it, \
          because pasta or slirp4netns makes the TCP connections on the host. Use \\-\\-tcp\\-cc keep \
          to keep the default congestion control.\n\

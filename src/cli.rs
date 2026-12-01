@@ -18,10 +18,9 @@ SO_PRIORITY 2 (TC_PRIO_BULK) and DSCP CS1. Queueing disciplines such as cake and
 and Wi-Fi (WMM background queue), then send this traffic after other traffic. \
 Thus your backup does not stall your video stream.
 
-netnice also sets the TCP congestion control of COMMAND to TCP-LP (lp). Then the TCP uploads \
-of COMMAND give way to other traffic by themselves, wherever the queue forms, also in the router. \
-TCP-LP needs no rate. It works for TCP uploads only: not for downloads, not for UDP or QUIC, \
-and not with the netns backend.
+netnice also sets the TCP congestion control of COMMAND to TCP-LP (lp), which sends less when \
+the delay grows. It works for TCP uploads only, and not with the netns backend. In tests it had \
+no measurable effect when the queue was in the router, so do not rely on it alone.
 
 On a wired link, the queue usually forms in the router, which ignores the marks. \
 `netnice setup --interface IFACE --bandwidth RATE` moves the queue to this host. \
@@ -133,8 +132,8 @@ pub struct RunArgs {
     #[arg(long)]
     pub block_io_uring: bool,
 
-    /// TCP congestion control of COMMAND. lp (TCP-LP) makes its TCP uploads give way to other traffic, also
-    /// when the queue is in the router. keep changes nothing. The seccomp backend can set other names [default: lp]
+    /// TCP congestion control of COMMAND. lp (TCP-LP) sends less when the delay grows. keep changes
+    /// nothing. The seccomp backend can set other names [default: lp]
     #[arg(long, value_name = "NAME")]
     pub tcp_cc: Option<TcpCc>,
 
@@ -234,8 +233,8 @@ pub struct SetupArgs {
     #[arg(long, value_name = "RATE", requires = "interface")]
     pub bandwidth: Option<Rate>,
 
-    /// TCP congestion control that the eBPF hook sets for netnice commands. lp is TCP-LP: their uploads give
-    /// way to other traffic. setup loads its module and allows it for all users. keep changes nothing
+    /// TCP congestion control that the eBPF hook sets for netnice commands. lp is TCP-LP: their uploads send
+    /// less when the delay grows. setup loads its module and allows it for all users. keep changes nothing
     #[arg(long, value_name = "NAME", default_value_t = TcpCc::default())]
     pub tcp_cc: TcpCc,
 

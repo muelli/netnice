@@ -66,9 +66,13 @@ where packets wait in a queue, and only if the qdisc of that queue sorts by them
 
 netnice also sets the TCP congestion control of the command to TCP-LP (`lp`,
 kernel module `tcp_lp`). A TCP-LP sender watches the delay of its packets. When
-a queue fills, the delay grows, and TCP-LP sends less. Thus the TCP uploads of
-the command give way to your other traffic by themselves, wherever the queue
-is: also in a router that ignores the marks. You do not need to know a rate.
+a queue fills, the delay grows, and TCP-LP sends less. In theory, the TCP
+uploads of the command then give way to your other traffic by themselves, also
+in a router that ignores the marks.
+
+In practice, the [end-to-end experiment](docs/proof.md) measured no effect when
+the queue is in the router: Linux TCP-LP behaved like normal TCP. Do not rely on
+TCP-LP alone. Shape the upload on this host (below); then the marks do the work.
 
 Limits: TCP-LP has an effect only on TCP connections, and only in the upload
 direction (the command sends the data). It has no effect on downloads, UDP or
@@ -86,7 +90,7 @@ netnice --tcp-cc keep -- rsync -a ~/photos backup:photos  # keep the default con
 ```
 
 TCP-LP and the marks work together. Shaping (below) makes the marks work for
-all traffic, also UDP; TCP-LP needs no shaping, but only helps TCP uploads.
+all traffic, also UDP. With shaping, TCP-LP made no further difference in the experiment.
 
 ### Wired links: shape the upload on this host
 

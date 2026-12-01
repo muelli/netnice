@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The TCP congestion control that netnice sets on the TCP sockets of COMMAND.
-//! TCP-LP ("lp", the kernel module tcp_lp) makes a TCP sender give way to other traffic,
-//! wherever the queue forms. It needs no rate. It works on the sending side only.
+//! TCP-LP ("lp", the kernel module tcp_lp) makes a TCP sender send less when the delay grows.
+//! It works on the sending side only. docs/proof.md shows its limits.
 
 use std::fmt;
 use std::io;
