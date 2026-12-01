@@ -1,0 +1,82 @@
+--- mainline_tcp_lp.c	2026-12-01 14:54:59.022683183 +0000
++++ mythos_tcp_lp.c	2026-12-01 14:54:59.072590756 +0000
+@@ -44,6 +44,7 @@
+  * enum tcp_lp_state
+  * @LP_VALID_RHZ: is remote HZ valid?
+  * @LP_VALID_OWD: is OWD valid?
++ * @LP_VALID_BASE: is the OWD base valid?
+  * @LP_WITHIN_THR: are we within threshold?
+  * @LP_WITHIN_INF: are we within inference?
+  *
+@@ -53,6 +54,7 @@
+ enum tcp_lp_state {
+ 	LP_VALID_RHZ = (1 << 0),
+ 	LP_VALID_OWD = (1 << 1),
++	LP_VALID_BASE = (1 << 2),
+ 	LP_WITHIN_THR = (1 << 3),
+ 	LP_WITHIN_INF = (1 << 4),
+ };
+@@ -61,6 +63,7 @@
+  * struct lp
+  * @flag: TCP-LP state flag
+  * @sowd: smoothed OWD << 3
++ * @owd_base: offset between the remote and the local timestamp clock
+  * @owd_min: min OWD
+  * @owd_max: max OWD
+  * @owd_max_rsv: reserved max owd
+@@ -77,6 +80,7 @@
+ struct lp {
+ 	u32 flag;
+ 	u32 sowd;
++	u32 owd_base;
+ 	u32 owd_min;
+ 	u32 owd_max;
+ 	u32 owd_max_rsv;
+@@ -100,6 +104,7 @@
+ 
+ 	lp->flag = 0;
+ 	lp->sowd = 0;
++	lp->owd_base = 0;
+ 	lp->owd_min = 0xffffffff;
+ 	lp->owd_max = 0;
+ 	lp->owd_max_rsv = 0;
+@@ -194,16 +199,35 @@
+ {
+ 	struct tcp_sock *tp = tcp_sk(sk);
+ 	struct lp *lp = inet_csk_ca(sk);
+-	s64 owd = 0;
++	u32 owd = 0;
+ 
+ 	lp->remote_hz = tcp_lp_remote_hz_estimator(sk);
+ 
+ 	if (lp->flag & LP_VALID_RHZ) {
+ 		owd =
+-		    tp->rx_opt.rcv_tsval * (LP_RESOL / lp->remote_hz) -
++		    tp->rx_opt.rcv_tsval *
++		    DIV_ROUND_CLOSEST(LP_RESOL, lp->remote_hz) -
+ 		    tp->rx_opt.rcv_tsecr * (LP_RESOL / TCP_TS_HZ);
+-		if (owd < 0)
+-			owd = -owd;
++
++		/* The remote timestamp clock has an arbitrary offset to ours,
++		 * so the difference above is the one way delay plus a per
++		 * connection constant. A real OWD cannot exceed the RTT, so
++		 * if the first sample does, anchor it to the RTT.
++		 */
++		if (!(lp->flag & LP_VALID_BASE)) {
++			u32 rtt = tcp_time_stamp_ts(tp) - tp->rx_opt.rcv_tsecr;
++
++			if (owd > rtt)
++				lp->owd_base = owd - rtt;
++			lp->flag |= LP_VALID_BASE;
++		}
++		owd -= lp->owd_base;
++
++		/* clock drift or reordering: follow the new minimum */
++		if ((s32)owd < 0) {
++			lp->owd_base += owd;
++			owd = 0;
++		}
+ 	}
+ 
+ 	if (owd > 0)

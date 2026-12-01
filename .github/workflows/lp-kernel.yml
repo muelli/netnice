@@ -1,0 +1,116 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# TCP-LP on the real runner kernel: dynamic debug of mainline tcp_lp and two candidate fixes
+# as out-of-tree modules. See scripts/lp-kernel/.
+name: TCP-LP kernel evidence
+
+on:
+  push:
+    branches: [lp-kernel-evidence]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lp-kernel-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  measure:
+    name: measure (tcp_timestamps=${{ matrix.ts }})
+    strategy:
+      fail-fast: false
+      matrix:
+        ts: [1, 2]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 58
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Environment
+        run: |
+          mkdir -p out
+          {
+            echo "uname: $(uname -a)"
+            echo "version: $(cat /proc/version)"
+            echo "version_signature: $(cat /proc/version_signature 2>/dev/null || echo none)"
+            echo "cmdline: $(cat /proc/cmdline)"
+            echo "lockdown: $(cat /sys/kernel/security/lockdown 2>/dev/null || echo n/a)"
+            echo "printk: $(cat /proc/sys/kernel/printk)"
+            echo "nproc: $(nproc)"
+            grep -E 'CONFIG_(DYNAMIC_DEBUG|DYNAMIC_DEBUG_CORE|MODULE_SIG|MODULE_SIG_FORCE|TCP_CONG_LP|HZ|LOG_BUF_SHIFT|DEBUG_INFO_BTF_MODULES)=' "/boot/config-$(uname -r)" || true
+          } | tee out/environment.txt
+      - name: Install headers, modules and tools
+        run: |
+          sudo apt-get update -qq
+          gccv=$(sed -n 's/.*gcc-\([0-9][0-9]*\).*/\1/p' /proc/version | head -n 1)
+          echo "kernel built with gcc-$gccv"
+          sudo apt-get install -y --no-install-recommends "linux-headers-$(uname -r)" "linux-modules-extra-$(uname -r)" \
+            make patch zstd binutils iproute2 python3 "gcc-$gccv" 2>&1 | tail -n 5
+          dpkg -l "linux-headers-$(uname -r)" | tail -n 1 | tee -a out/environment.txt
+      - name: Build lp_o, lp_m, lp_f against the headers of the running kernel
+        run: scripts/lp-kernel/build.sh out/modules
+      - name: Load the modules and enable dynamic debug
+        run: |
+          sudo modprobe -a tcp_lp sch_netem sch_tbf
+          for x in o m f; do sudo insmod "out/modules/tcp_lp_$x.ko"; done
+          if ! mountpoint -q /sys/kernel/debug; then sudo mount -t debugfs none /sys/kernel/debug; fi
+          {
+            echo "available: $(cat /proc/sys/net/ipv4/tcp_available_congestion_control)"
+            echo "taint: $(cat /proc/sys/kernel/tainted)"
+            echo "dynamic debug sites:"
+            sudo grep -E '\[tcp_lp(_[omf])?\]' /sys/kernel/debug/dynamic_debug/control || echo "none: no dynamic debug"
+          } | tee out/modules-loaded.txt
+      - name: Compare tcp_lp.c of the runner kernel with v7.0
+        if: matrix.ts == 1
+        run: sudo scripts/lp-kernel/srccheck.sh out/srccheck out/modules
+      - name: Run the experiment
+        run: |
+          sudo scripts/lp-kernel/run.sh --ts ${{ matrix.ts }} --out out/results --reps 3 \
+            --debug "lp:b1 lp:b4 lp_o:b1 lp_m:b1 lp_f:b1 lp_m:b4 lp_f:b4"
+          sudo chown -R "$(id -u):$(id -g)" out
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "## tcp_timestamps=${{ matrix.ts }}"
+            echo '```'
+            cat out/environment.txt out/modules-loaded.txt 2>/dev/null || true
+            grep RESULT out/srccheck/srccheck.txt 2>/dev/null || true
+            echo '```'
+            cat out/results/summary.md 2>/dev/null || echo "no summary"
+          } >>"$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: lp-kernel-ts${{ matrix.ts }}
+          path: out/
+          if-no-files-found: warn
+          retention-days: 30
+
+  summary:
+    needs: measure
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: lp-kernel-ts*
+          path: art
+      - name: Combined summary
+        run: |
+          args=()
+          for d in art/lp-kernel-ts*/results; do [ -f "$d/config.json" ] && args+=(--root "$d"); done
+          python3 scripts/lp-kernel/analyze.py summary "${args[@]}" --json combined.json >combined.md
+          cat combined.md >>"$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lp-kernel-combined
+          path: |
+            combined.md
+            combined.json
+          retention-days: 30
