@@ -164,7 +164,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Shellcheck
-        run: shellcheck scripts/*.sh
+        run: shellcheck scripts/*.sh scripts/e2e/*.sh
+      - name: Compile the Python scripts
+        run: python3 -m py_compile scripts/e2e/*.py
       - name: Self-test of the nightly version
         run: |
           scripts/nightly-version.sh --self-test
@@ -227,3 +229,34 @@ jobs:
           path: deb/
           if-no-files-found: error
           retention-days: 14
+
+  e2e:
+    # End-to-end experiment: a bulk upload under netnice must give way to interactive traffic.
+    # See docs/proof.md. Needs root, network namespaces, sch_cake, tcp_lp and a systemd user manager.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install tools and kernel modules
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang iproute2 python3
+          sudo apt-get install -y --no-install-recommends "linux-modules-extra-$(uname -r)" || true
+          sudo modprobe -a sch_cake sch_prio sch_netem sch_tbf tcp_lp || true
+          grep -w lp /proc/sys/net/ipv4/tcp_available_congestion_control
+      - name: Install Rust (rust-toolchain.toml)
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Build
+        run: cargo build --locked --release
+      - name: Run the experiment
+        run: sudo --preserve-env=GITHUB_STEP_SUMMARY scripts/e2e/run.sh --user runner --out e2e-results.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: e2e-results
+          path: e2e-results.json
+          if-no-files-found: warn
+          retention-days: 30
