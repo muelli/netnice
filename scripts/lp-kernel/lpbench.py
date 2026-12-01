@@ -135,6 +135,9 @@ def role_bulk(args):
     def stream(i, cc):
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         s.setsockopt(socket.IPPROTO_TCP, TCP_CONGESTION, cc.encode())
+        if args.sport and len(ccs) == 1:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            s.bind(("0.0.0.0", args.sport))
         s.connect((args.dst, args.port))
         got = s.getsockopt(socket.IPPROTO_TCP, TCP_CONGESTION, 16).split(b"\0")[0].decode()
         rec = {"cc": cc, "cc_readback": got, "local_port": s.getsockname()[1], "info": []}
@@ -170,6 +173,29 @@ def role_bulk(args):
     for th in threads:
         th.join()
     write_json(args.out, {"flows": flows, "info_fields": ["t", "cwnd", "ssthresh", "rtt_us", "ca_state", "retrans"]})
+
+
+def role_cprobe(args):
+    """Connect from --count source ports, starting at --first, and reset each connection.
+
+    The timestamp offset of a connection depends only on its 4-tuple (siphash with a secret
+    of the boot). The sink records it for each source port, so a later connection from the
+    same port gets the same offset. The reset leaves no TIME_WAIT on either side.
+    """
+    done = []
+    for port in range(args.first, args.first + args.count):
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+        try:
+            s.bind(("0.0.0.0", port))
+            s.connect((args.dst, args.port))
+            time.sleep(0.03)
+            done.append(port)
+        except OSError:
+            pass
+        s.close()
+    write_json(args.out, {"ports": done})
 
 
 def recv_exact(conn, n):
@@ -277,6 +303,13 @@ def main():
     sp.add_argument("--dst", required=True)
     sp.add_argument("--port", type=int, required=True)
     sp.add_argument("--cc", required=True, help="comma separated, one connection each")
+    sp.add_argument("--sport", type=int, default=0, help="source port, only with one connection")
+    sp.add_argument("--out", required=True)
+    sp = add("cprobe", role_cprobe)
+    sp.add_argument("--dst", required=True)
+    sp.add_argument("--port", type=int, required=True)
+    sp.add_argument("--first", type=int, default=41000)
+    sp.add_argument("--count", type=int, default=64)
     sp.add_argument("--out", required=True)
     sp = add("echo", role_echo)
     sp.add_argument("--port", type=int, required=True)

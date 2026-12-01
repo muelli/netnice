@@ -21,7 +21,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        ts: [1, 2]
+        include:
+          - ts: 1
+            debug: "lp:b1:Csmall lp:b1:Clarge lp:b4 lp_o:b1:Csmall lp_m:b1 lp_f:b1 lp_m:b1:quickack lp_f:b1:quickack"
+          - ts: 2
+            debug: "lp:b1 lp:b4 lp_o:b1 lp_m:b1 lp_f:b1 lp_m:b1:quickack lp_f:b1:quickack"
     runs-on: ubuntu-24.04
     timeout-minutes: 58
     steps:
@@ -63,12 +67,11 @@ jobs:
             sudo grep -E '\[tcp_lp(_[omf])?\]' /sys/kernel/debug/dynamic_debug/control || echo "none: no dynamic debug"
           } | tee out/modules-loaded.txt
       - name: Compare tcp_lp.c of the runner kernel with v7.0
-        if: matrix.ts == 1
         run: sudo scripts/lp-kernel/srccheck.sh out/srccheck out/modules
       - name: Run the experiment
         run: |
           sudo scripts/lp-kernel/run.sh --ts ${{ matrix.ts }} --out out/results --reps 3 \
-            --debug "lp:b1 lp:b4 lp_o:b1 lp_m:b1 lp_f:b1 lp_m:b4 lp_f:b4"
+            --debug "${{ matrix.debug }}"
           sudo chown -R "$(id -u):$(id -g)" out
       - name: Print the summary and excerpts of the debug lines to the log
         if: always()

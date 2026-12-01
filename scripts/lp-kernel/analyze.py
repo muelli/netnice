@@ -79,8 +79,8 @@ def run_metrics(d):
                 "cc_readback": f.get("cc_readback"),
                 "cc_readback_end": f.get("cc_readback_end"),
                 "mbps": mbps,
-                "ts_offset_C": off,
-                "C_ge_2_29": None if off is None else off >= (1 << 29),
+                "ts_offset_C": None if off is None else (off - U32 if off >= U32 - (1 << 20) else off),
+                "C_ge_2_29": None if off is None else (1 << 29) <= off < U32 - (1 << 20),
                 "cwnd_p50": pct(cw, 50),
                 "cwnd_min": min(cw) if cw else None,
                 "cwnd_max": max(cw) if cw else None,
@@ -170,8 +170,8 @@ def debug_stats(d, run):
     # Representative raw lines: the first lines, evenly spaced lines, the first cuts.
     pick = list(range(min(3, n)))
     pick += [int(n * k / 6) for k in range(1, 6)]
-    cut_idx = [i for i, x in enumerate(lines) if not x["flag"] & 0o10][:3]
-    pick += cut_idx
+    cut_idx = [i for i, x in enumerate(lines) if not x["flag"] & 0o10 and x["flag"] & 0o3 == 0o3][:3]
+    pick += [j for i in cut_idx for j in (i - 1, i, i + 1, i + 2) if 0 <= j < n]
     pick.append(n - 1)
     seen = []
     for i in pick:
@@ -277,28 +277,31 @@ def summary(roots, json_out):
     w("")
     w("## Timestamp offset C of the receiver, per bulk connection")
     w("")
-    w("C = getsockopt(TCP_TIMESTAMP) - CLOCK_MONOTONIC ms on the accepted socket (exact to about 1 ms).")
+    w("C = getsockopt(TCP_TIMESTAMP) - CLOCK_MONOTONIC ms on the accepted socket, exact to about 1 ms (TCP_TIMESTAMP clears bit 0), so C = 0 reads as 0 or -1.")
     w("")
-    w("| ts | connections | C = 0 | C >= 2^29 | C min | C max |")
+    w("| ts | connections | C = 0 or -1 | C >= 2^29 | C min | C max |")
     w("|---|---|---|---|---|---|")
     for ts in tsl:
         cs = [f["ts_offset_C"] for r in runs if r["ts"] == ts for f in r["flows"] if f["ts_offset_C"] is not None]
         if cs:
-            w("| %s | %d | %d | %d | %d | %d |" % (ts, len(cs), sum(1 for c in cs if c == 0), sum(1 for c in cs if c >= 1 << 29), min(cs), max(cs)))
+            w("| %s | %d | %d | %d | %d | %d |" % (ts, len(cs), sum(1 for c in cs if abs(c) <= 1), sum(1 for c in cs if c >= 1 << 29), min(cs), max(cs)))
     w("")
     w("## Each run with 1 bulk flow, with its C")
     w("")
     w("cwnd from TCP_INFO each 100 ms in the measurement window; drops = samples with cwnd <= 0.6 x the previous sample.")
     w("")
-    w("| run | C | C >= 2^29 | bulk % | probe p50 ms | probe p95 ms | cwnd min/p50/max | cwnd drops | retrans (total) |")
-    w("|---|---|---|---|---|---|---|---|---|")
+    w("srtt is tcpi_rtt of the bulk socket (p50 of the samples); it includes the delayed ACK time of the receiver, the probe RTT does not.")
+    w("")
+    w("| run | C | C >= 2^29 | bulk % | probe p50 ms | probe p95 ms | bulk srtt p50 ms | cwnd min/p50/max | cwnd drops | retrans (total) |")
+    w("|---|---|---|---|---|---|---|---|---|---|")
     for r in sorted(runs, key=lambda r: (r["ts"], order.index(r["cc"]) if r["cc"] in order else 99, r["dir"])):
         if r["setup"] != "b1" or len(r["flows"]) != 1:
             continue
         f = r["flows"][0]
-        w("| %s | %s | %s | %s | %s | %s | %s/%s/%s | %s | %s |" % (
+        w("| %s | %s | %s | %s | %s | %s | %s | %s/%s/%s | %s | %s |" % (
             r["dir"], f["ts_offset_C"], f["C_ge_2_29"], fmt(r["bulk_pct"]), fmt(r["probe_p50_ms"]), fmt(r["probe_p95_ms"]),
-            fmt(f["cwnd_min"], "%d"), fmt(f["cwnd_p50"], "%.0f"), fmt(f["cwnd_max"], "%d"), f["cwnd_drops_100ms"], f["retrans_end"]))
+            fmt(f["srtt_p50_ms"]), fmt(f["cwnd_min"], "%d"), fmt(f["cwnd_p50"], "%.0f"), fmt(f["cwnd_max"], "%d"),
+            f["cwnd_drops_100ms"], f["retrans_end"]))
     w("")
     w("## Check of the congestion control of the bulk sockets")
     w("")

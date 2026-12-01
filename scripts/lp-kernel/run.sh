@@ -17,7 +17,12 @@
 #   b1   1 bulk flow of the cc
 #   mix  1 bulk flow of the cc and 1 bulk flow of cubic, started together
 # plus "idle" (probe only). --debug lists extra runs with dynamic debug of the module enabled,
-# as CC:SCENARIO (for example lp:b1). Their pr_debug lines are read from /dev/kmsg.
+# as CC:SCENARIO[:OPTION] (for example lp:b1). Their pr_debug lines are read from /dev/kmsg.
+# Options of a debug run (Csmall and Clarge only with b1):
+#   Csmall   the connection gets a receiver timestamp offset C < 2^29, Clarge one with C >= 2^29.
+#            The offset depends only on the 4-tuple, so a probe connects from 64 source ports,
+#            and the run uses the first port whose offset is in the range.
+#   quickack the server acknowledges each segment at once (route option quickack 1).
 #
 # Usage: sudo scripts/lp-kernel/run.sh --ts 1|2 --out DIR [--reps N] [--ccs "cubic lp ..."]
 #                                      [--debug "lp:b1 lp:b4"] [--warmup S] [--measure S]
@@ -166,12 +171,49 @@ flows_of() {
 	esac
 }
 
-# run_once DIR CC SETUP DEBUG(0|1)
+# Print a client source port whose receiver timestamp offset C is in the range of $2 (Csmall or Clarge).
+select_port() {
+	local dir=$1 want=$2 until
+	until=$(add "$EPOCHREALTIME" 5)
+	in_srv "$py" "$bench" sink --port $PORT_BULK --until "$until" --out "$dir/cprobe-sink.json" &
+	local sink=$!
+	sleep 0.5
+	in_cli "$py" "$bench" cprobe --dst $srv_ip --port $PORT_BULK --until "$until" --out "$dir/cprobe.json"
+	wait "$sink"
+	"$py" - "$dir/cprobe-sink.json" "$want" <<-'EOF'
+		import json, sys
+		conns = json.load(open(sys.argv[1]))["conns"]
+		small = sys.argv[2] == "Csmall"
+		for c in sorted(conns, key=lambda c: c["peer_port"]):
+		    off = c["ts_offset"]
+		    if off is None:
+		        continue
+		    if (small and 1 << 20 <= off < 1 << 29) or (not small and 1 << 29 <= off < (1 << 32) - (1 << 20)):
+		        print(c["peer_port"])
+		        break
+	EOF
+}
+
+# run_once DIR CC SETUP DEBUG(0|1) [OPTION]
 run_once() {
-	local dir=$1 cc=$2 setup=$3 dbg=$4
+	local dir=$1 cc=$2 setup=$3 dbg=$4 opt=${5:-}
 	mkdir -p "$dir"
-	local flows module=""
+	local flows module="" sport=0
 	flows=$(flows_of "$cc" "$setup")
+	case $opt in
+	"") ;;
+	Csmall | Clarge)
+		[ "$setup" = b1 ] || die "$opt needs b1"
+		sport=$(select_port "$dir" "$opt")
+		[ -n "$sport" ] || die "no source port with $opt"
+		sleep 1
+		;;
+	quickack)
+		in_srv ip route replace default via 10.78.2.1 dev lpk-s quickack 1
+		in_srv ip route show >"$dir/srv-routes-during.txt"
+		;;
+	*) die "unknown option $opt" ;;
+	esac
 	local t0 start end until srv_until
 	t0=$(add "$EPOCHREALTIME" 1.5)
 	start=$(add "$t0" "$warmup")
@@ -187,8 +229,8 @@ run_once() {
 		sleep 0.3
 		echo "module $module +p" >/sys/kernel/debug/dynamic_debug/control
 	fi
-	printf '{"cc": "%s", "setup": "%s", "flows": "%s", "ts": %s, "debug": %s, "start": %s, "end": %s, "mono_ms_t0": %s}\n' \
-		"$cc" "$setup" "$flows" "$ts" "$dbg" "$start" "$end" \
+	printf '{"cc": "%s", "setup": "%s", "opt": "%s", "sport": %s, "flows": "%s", "ts": %s, "debug": %s, "start": %s, "end": %s, "mono_ms_t0": %s}\n' \
+		"$cc" "$setup" "$opt" "$sport" "$flows" "$ts" "$dbg" "$start" "$end" \
 		"$("$py" -c 'import time; print(time.clock_gettime_ns(time.CLOCK_MONOTONIC) // 1000000)')" >"$dir/run.json"
 	in_srv "$py" "$bench" sink --port $PORT_BULK --until "$srv_until" --out "$dir/sink.json" &
 	pids+=($!)
@@ -198,7 +240,8 @@ run_once() {
 	in_cli "$py" "$bench" probe --dst $srv_ip --port $PORT_ECHO --until "$until" --out "$dir/probe.json" &
 	pids+=($!)
 	if [ -n "$flows" ]; then
-		in_cli "$py" "$bench" bulk --dst $srv_ip --port $PORT_BULK --cc "$flows" --until "$until" --out "$dir/bulk.json" &
+		in_cli "$py" "$bench" bulk --dst $srv_ip --port $PORT_BULK --cc "$flows" --sport "$sport" \
+			--until "$until" --out "$dir/bulk.json" &
 		pids+=($!)
 	fi
 	sleep_until "$(add "$start" "$(awk -v m="$measure" 'BEGIN { print m / 2 }')")"
@@ -209,6 +252,10 @@ run_once() {
 	if [ "$dbg" -eq 1 ]; then
 		echo "module $module -p" >/sys/kernel/debug/dynamic_debug/control
 	fi
+	if [ "$opt" = quickack ]; then
+		in_srv ip route replace default via 10.78.2.1 dev lpk-s
+	fi
+	in_srv ip route show >"$dir/srv-routes.txt"
 	in_rtr tc -s qdisc show dev lpk-rs >"$dir/router.txt"
 	[ "$failed" -eq 0 ] || log "$dir: a process failed"
 	"$py" "$here/analyze.py" run --dir "$dir" >"$dir/metrics.json"
@@ -234,10 +281,9 @@ for rep in $(seq 1 "$reps"); do
 done
 
 for d in $debug; do
-	cc=${d%%:*}
-	setup=${d#*:}
-	log "debug: $cc $setup"
-	run_once "$out/debug/$cc-$setup-ts$ts" "$cc" "$setup" 1
+	IFS=: read -r cc setup opt <<<"$d"
+	log "debug: $cc $setup $opt"
+	run_once "$out/debug/$cc-$setup${opt:+-$opt}-ts$ts" "$cc" "$setup" 1 "$opt"
 done
 
 "$py" "$here/analyze.py" summary --root "$out" --json "$out/summary.json" >"$out/summary.md"
