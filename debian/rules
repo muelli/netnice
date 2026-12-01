@@ -6,7 +6,8 @@ include /usr/share/dpkg/architecture.mk
 # Build the static musl binary with the same script as the release tarball.
 # With the same SOURCE_DATE_EPOCH, the binary is the same as in the tarball.
 RUST_TARGET := $(DEB_HOST_GNU_CPU)-unknown-linux-musl
-STAGE = $(firstword $(wildcard target/$(RUST_TARGET)/package/netnice-*-$(RUST_TARGET)))
+# The stage directory has the version of the binary. Old stages can stay in a cached target/.
+STAGE = target/$(RUST_TARGET)/package/netnice-$(shell target/$(RUST_TARGET)/release/netnice --version | cut -d' ' -f2)-$(RUST_TARGET)
 PKG := debian/netnice
 
 %:
