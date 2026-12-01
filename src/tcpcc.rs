@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The TCP congestion control that netnice sets on the TCP sockets of COMMAND.
-//! TCP-LP ("lp", the kernel module tcp_lp) makes a TCP sender send less when the delay grows.
-//! It works on the sending side only. docs/proof.md shows its limits.
+//! The default is keep. TCP-LP ("lp", the kernel module tcp_lp) is opt-in, because it had no
+//! measurable effect in the end-to-end experiment (docs/proof.md).
 
 use std::fmt;
 use std::io;
@@ -11,7 +11,7 @@ use crate::backend::Finding;
 
 /// The kernel accepts names of up to 15 bytes (TCP_CA_NAME_MAX is 16, with the NUL byte).
 pub const NAME_MAX: usize = 15;
-/// TCP-LP, the default.
+/// TCP-LP.
 pub const LP: &str = "lp";
 /// The value of --tcp-cc that does not change the congestion control.
 pub const KEEP: &str = "keep";
@@ -21,9 +21,10 @@ pub const ALLOWED: &str = "/proc/sys/net/ipv4/tcp_allowed_congestion_control";
 pub const ALLOWED_SYSCTL: &str = "net.ipv4.tcp_allowed_congestion_control";
 
 /// The value of --tcp-cc.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum TcpCc {
-    /// Do not change the congestion control.
+    /// Do not change the congestion control. The default.
+    #[default]
     Keep,
     /// Set this congestion control, for example "lp".
     Name(String),
@@ -36,12 +37,6 @@ impl TcpCc {
             TcpCc::Keep => None,
             TcpCc::Name(n) => Some(n),
         }
-    }
-}
-
-impl Default for TcpCc {
-    fn default() -> Self {
-        TcpCc::Name(LP.into())
     }
 }
 
@@ -74,6 +69,7 @@ pub fn read_list(path: &str) -> io::Result<Vec<String>> {
 }
 
 /// Findings for `netnice check`: is tcp_lp loaded, and can unprivileged sockets use it?
+/// Only `--tcp-cc lp` needs it, so a missing tcp_lp is not a problem.
 pub fn findings() -> Vec<Finding> {
     let lists = read_list(AVAILABLE).and_then(|a| Ok((a, read_list(ALLOWED)?)));
     match lists {
@@ -85,16 +81,13 @@ pub fn findings() -> Vec<Finding> {
 fn lp_findings(available: &[String], allowed: &[String]) -> Vec<Finding> {
     let has = |list: &[String]| list.iter().any(|n| n == LP);
     if !has(available) {
-        return vec![Finding::warn(
-            "tcp_lp is not available, so TCP uploads keep the default congestion control",
-            "Run `sudo modprobe tcp_lp`, or `sudo netnice setup`",
-        )];
+        return vec![Finding::ok("tcp_lp is not loaded").hint("For --tcp-cc lp, run `sudo netnice setup --tcp-cc lp`")];
     }
     if !has(allowed) {
-        return vec![Finding::warn(
-            format!("tcp_lp is available, but not allowed ({ALLOWED_SYSCTL}): the seccomp backend cannot use it"),
-            "Run `sudo netnice setup`. It allows lp",
-        )];
+        return vec![
+            Finding::ok(format!("tcp_lp is loaded, but not in {ALLOWED_SYSCTL}: --tcp-cc lp works only as root"))
+                .hint("For --tcp-cc lp as a user, run `sudo netnice setup --tcp-cc lp`"),
+        ];
     }
     vec![Finding::ok("tcp_lp is available and allowed")]
 }
@@ -112,7 +105,7 @@ mod tests {
         assert_eq!("keep".parse(), Ok(TcpCc::Keep));
         assert_eq!("lp".parse(), Ok(TcpCc::Name("lp".into())));
         assert_eq!("cubic".parse::<TcpCc>().unwrap().name(), Some("cubic"));
-        assert_eq!(TcpCc::default().to_string(), "lp");
+        assert_eq!(TcpCc::default(), TcpCc::Keep);
         assert_eq!(TcpCc::Keep.to_string(), "keep");
         for bad in ["", "a b", "x/y", "sixteen_chars_xx"] {
             assert!(bad.parse::<TcpCc>().is_err(), "{bad}");
@@ -124,11 +117,12 @@ mod tests {
         use crate::backend::Status;
         let status = |a: &str, b: &str| lp_findings(&list(a), &list(b))[0].status;
         assert_eq!(status("reno cubic lp", "reno cubic lp"), Status::Ok);
-        assert_eq!(status("reno cubic lp", "reno cubic"), Status::Warn);
-        assert_eq!(status("reno cubic", "reno cubic"), Status::Warn);
-        let f = &lp_findings(&list("reno"), &list("reno"))[0];
-        assert!(f.hint.as_deref().unwrap().contains("modprobe tcp_lp"));
-        let f = &lp_findings(&list("reno lp"), &list("reno"))[0];
-        assert!(f.hint.as_deref().unwrap().contains("netnice setup"));
+        // lp is opt-in, so its absence is no warning.
+        assert_eq!(status("reno cubic lp", "reno cubic"), Status::Ok);
+        assert_eq!(status("reno cubic", "reno cubic"), Status::Ok);
+        for (a, b) in [("reno", "reno"), ("reno lp", "reno")] {
+            let f = &lp_findings(&list(a), &list(b))[0];
+            assert!(f.hint.as_deref().unwrap().contains("setup --tcp-cc lp"), "{a}/{b}");
+        }
     }
 }

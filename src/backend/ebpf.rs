@@ -3,8 +3,8 @@
 //! These programs mark the sockets of all processes in cgroups named "netnice-*"
 //! or "netnice.*". This backend runs COMMAND in such a cgroup with
 //! `systemd-run --user --scope`, so it needs no privileges.
-//! The programs also set the TCP congestion control that setup chose (TCP-LP by default),
-//! except in cgroups named "netnice-keepcc-*". `--tcp-cc keep` selects such a name.
+//! If `setup --tcp-cc NAME` chose a TCP congestion control, the programs also set it, except in
+//! cgroups named "netnice-keepcc-*". `--tcp-cc keep`, the default, selects such a name.
 
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Read};
@@ -443,8 +443,8 @@ mod tests {
 
     #[test]
     fn unit_name_tells_the_programs_to_keep_the_congestion_control() {
-        assert_eq!(unit_name(&TcpCc::default(), 42, "0a0b0c0d"), "netnice-42-0a0b0c0d");
-        assert_eq!(unit_name(&TcpCc::Keep, 42, "0a0b0c0d"), "netnice-keepcc-42-0a0b0c0d");
+        assert_eq!(unit_name(&TcpCc::Name("lp".into()), 42, "0a0b0c0d"), "netnice-42-0a0b0c0d");
+        assert_eq!(unit_name(&TcpCc::default(), 42, "0a0b0c0d"), "netnice-keepcc-42-0a0b0c0d");
     }
 
     #[test]

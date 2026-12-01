@@ -49,19 +49,15 @@ const SECTIONS: &[(&str, &str)] = &[
          category separately.\n\
          netnice does not shape the download direction. Incoming packets carry the DSCP of the \
          remote sender, not CS1. To slow down a download, use \\-\\-down\\-limit.\n\
-         netnice also sets the TCP congestion control of COMMAND to TCP\\-LP (lp, kernel module \
-         tcp_lp). A TCP\\-LP sender watches the delay of its packets. When a queue fills, the delay \
-         grows, and TCP\\-LP sends less. In an end\\-to\\-end experiment (docs/proof.md), TCP\\-LP had \
-         no measurable effect when the queue was in the router. Do not rely on it alone; shape \
-         the upload with netnice setup \\-\\-bandwidth. TCP\\-LP has an effect only on TCP connections, and only in the upload \
-         direction. It has no effect on downloads, UDP or QUIC. The netns backend cannot set it, \
-         because pasta or slirp4netns makes the TCP connections on the host. Use \\-\\-tcp\\-cc keep \
-         to keep the default congestion control.\n\
-         netnice setup loads tcp_lp and adds lp to net.ipv4.tcp_allowed_congestion_control. \
-         The seccomp backend makes the sockets as the user that runs netnice, so without root it \
-         needs this list. The ebpf backend does not: in BPF, the kernel does not check the list. \
-         netnice teardown removes lp from the list again. netnice check shows if tcp_lp is \
-         available and allowed.\n\
+         \\-\\-tcp\\-cc NAME sets the TCP congestion control of COMMAND, for example lp (TCP\\-LP, \
+         kernel module tcp_lp). By default, netnice does not change it. In theory, a TCP\\-LP sender \
+         sends less when the delay of its packets grows. In an end\\-to\\-end experiment \
+         (docs/proof.md), Linux TCP\\-LP behaved like normal TCP. \\-\\-tcp\\-cc has an effect only on \
+         TCP uploads. The netns backend cannot set it, because pasta or slirp4netns makes the TCP \
+         connections on the host.\n\
+         For the ebpf backend, netnice setup \\-\\-tcp\\-cc NAME chooses the name. That setup also \
+         loads the module and adds the name to net.ipv4.tcp_allowed_congestion_control, which the \
+         seccomp backend needs without root. netnice teardown removes the name from the list again.\n\
          The seccomp backend sets no_new_privs, so set\\-user\\-ID programs such as sudo \
          do not get privileges below netnice. Sockets that io_uring makes are not marked, \
          unless you use \\-\\-block\\-io\\-uring.\n\

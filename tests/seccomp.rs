@@ -305,14 +305,15 @@ fn a_user_gets_only_an_allowed_congestion_control() {
     }
 }
 
-/// Real TCP-LP, the default. GitHub runners have the module tcp_lp.
+/// Real TCP-LP, opt-in. GitHub runners have the module tcp_lp.
 #[test]
-fn lp_is_the_default_if_the_kernel_has_it() {
+fn lp_is_set_if_the_kernel_has_it() {
     require!(true);
     let usable = is_root() || read_list(ALLOWED).iter().any(|n| n == "lp");
     if !read_list(AVAILABLE).iter().any(|n| n == "lp") || !usable {
         eprintln!("skipped: tcp_lp is not loaded, or this user may not select it");
         return;
     }
-    assert_eq!(congestion(&[], None), all("lp"));
+    assert_eq!(congestion(&["--tcp-cc", "lp"], None), all("lp"));
+    assert_eq!(congestion(&[], None), all(&default_cc()));
 }

@@ -170,21 +170,17 @@ netnice -vv -- apt-get download foo           <span class="c"># show debug messa
     </table>
   </div>
 
-  <h3 id="tcp-lp">TCP uploads: TCP-LP</h3>
-  <p>netnice also sets the TCP congestion control of the command to TCP-LP
-    (<code>lp</code>, kernel module <code>tcp_lp</code>). A TCP-LP sender watches the delay
-    of its packets. When a queue fills, the delay grows, and TCP-LP sends less.</p>
-  <p>In practice, the
-    <a href="https://github.com/muelli/netnice/blob/main/docs/proof.md">end-to-end experiment</a>
-    measured no effect when the queue is in the router: Linux TCP-LP behaved like normal TCP.
-    Do not rely on TCP-LP alone. Shape the upload on your host (below); then the marks do
-    the work.</p>
-  <p>TCP-LP has an effect only on TCP connections, and only in the upload direction. It has
-    no effect on downloads, UDP or QUIC. The netns backend cannot set it, because pasta or
-    slirp4netns makes the TCP connections on the host. <code>sudo netnice setup</code> loads
-    <code>tcp_lp</code> and allows <code>lp</code> for all users, and <code>netnice check</code>
-    shows if it is ready. Use <code>--tcp-cc keep</code> to keep the default congestion
-    control.</p>
+  <h3 id="tcp-lp">TCP congestion control (opt-in)</h3>
+  <p><code>--tcp-cc NAME</code> sets the TCP congestion control of the command, for example
+    <code>lp</code> (TCP-LP, kernel module <code>tcp_lp</code>). By default, netnice does not
+    change it.</p>
+  <p>In theory, a TCP-LP sender sends less when the delay of its packets grows. In practice,
+    the <a href="https://github.com/muelli/netnice/blob/main/docs/proof.md">end-to-end
+    experiment</a> measured no effect: Linux TCP-LP behaved like normal TCP. Shape the upload
+    on your host (below); then the marks do the work.</p>
+  <p><code>--tcp-cc</code> has an effect only on TCP uploads. The netns backend cannot set it.
+    For the ebpf backend, <code>sudo netnice setup --tcp-cc NAME</code> chooses the name; it
+    also loads the module and allows the name for all users.</p>
 
   <h3 id="shaping">Wired links: shape the upload on your host</h3>
   <p>The queue forms at the slowest link. A wired network card (1&nbsp;Gbit/s) is usually

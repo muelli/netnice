@@ -62,35 +62,28 @@ where packets wait in a queue, and only if the qdisc of that queue sorts by them
 - **Wi-Fi** (WMM) sends CS1 in the background access category.
 - The default `fq_codel` and most routers on the internet ignore the marks.
 
-### TCP uploads: TCP-LP
+### TCP congestion control (opt-in)
 
-netnice also sets the TCP congestion control of the command to TCP-LP (`lp`,
-kernel module `tcp_lp`). A TCP-LP sender watches the delay of its packets. When
-a queue fills, the delay grows, and TCP-LP sends less. In theory, the TCP
-uploads of the command then give way to your other traffic by themselves, also
-in a router that ignores the marks.
+`--tcp-cc NAME` sets the TCP congestion control of the command, for example
+`lp` (TCP-LP, kernel module `tcp_lp`). By default, netnice does not change it.
 
-In practice, the [end-to-end experiment](docs/proof.md) measured no effect when
-the queue is in the router: Linux TCP-LP behaved like normal TCP. Do not rely on
-TCP-LP alone. Shape the upload on this host (below); then the marks do the work.
+In theory, a TCP-LP sender sends less when the delay of its packets grows, so
+its uploads give way to other traffic, also in a router that ignores the marks.
+In practice, the [end-to-end experiment](docs/proof.md) measured no effect:
+Linux TCP-LP behaved like normal TCP. [docs/proof.md](docs/proof.md) explains
+why. Shape the upload on this host (below); then the marks do the work.
 
-Limits: TCP-LP has an effect only on TCP connections, and only in the upload
-direction (the command sends the data). It has no effect on downloads, UDP or
-QUIC. The netns backend cannot set it, because pasta or slirp4netns makes the
-TCP connections on the host.
-
-`sudo netnice setup` loads `tcp_lp` and adds `lp` to
-`net.ipv4.tcp_allowed_congestion_control`. The seccomp backend needs this when
-it runs without root. `netnice teardown` removes `lp` from the list again.
+`--tcp-cc` has an effect only on TCP connections, and only in the upload
+direction. The netns backend cannot set it, because pasta or slirp4netns makes
+the TCP connections on the host. The ebpf backend sets the name that
+`netnice setup --tcp-cc NAME` chose. That setup also loads the module and adds
+the name to `net.ipv4.tcp_allowed_congestion_control`, which the seccomp backend
+needs without root. `netnice teardown` removes the name from the list again.
 
 ```sh
-netnice check                                  # the tcp-lp lines show if tcp_lp is ready
-sudo netnice setup                             # load tcp_lp and allow lp for all users
-netnice --tcp-cc keep -- rsync -a ~/photos backup:photos  # keep the default congestion control
+sudo netnice setup --tcp-cc lp
+netnice --tcp-cc lp -- rsync -a ~/photos backup:photos
 ```
-
-TCP-LP and the marks work together. Shaping (below) makes the marks work for
-all traffic, also UDP. With shaping, TCP-LP made no further difference in the experiment.
 
 ### Wired links: shape the upload on this host
 

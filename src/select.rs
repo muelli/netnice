@@ -4,7 +4,6 @@
 use crate::backend::Probe;
 use crate::cli::{BackendKind, RunArgs};
 use crate::error::{Error, Result};
-use crate::tcpcc;
 
 /// Select a backend. `probe` is called only for the backends that the rules need.
 ///
@@ -62,13 +61,11 @@ fn tcp_cc_problem(args: &RunArgs, probe: &Probe) -> Option<Error> {
                 ),
                 None => format!("the eBPF hook does not set a TCP congestion control, so it cannot set {want}"),
             };
-            let setup = if want == tcpcc::LP { "setup".to_string() } else { format!("setup --tcp-cc {want}") };
-            Some(
-                Error::new(text)
-                    .hint(format!("Run `sudo netnice {setup}`, or use --backend seccomp, or use --tcp-cc keep")),
-            )
+            Some(Error::new(text).hint(format!(
+                "Run `sudo netnice setup --tcp-cc {want}`, or use --backend seccomp, or use --tcp-cc keep"
+            )))
         }
-        BackendKind::Netns if want != tcpcc::LP => Some(
+        BackendKind::Netns => Some(
             Error::new(format!("the netns backend cannot set the TCP congestion control {want}"))
                 .hint("Use --backend seccomp, or remove --tcp-cc"),
         ),
@@ -183,8 +180,9 @@ mod tests {
         let all = &[Ebpf, Seccomp, Netns];
         for cc in ["lp", "keep"] {
             assert_eq!(select(&args(&["--tcp-cc", cc]), host(all, true)).unwrap(), Ebpf);
-            assert_eq!(select(&args(&["-b", "netns", "--tcp-cc", cc]), host(all, true)).unwrap(), Netns);
         }
+        assert_eq!(select(&args(&["-b", "netns", "--tcp-cc", "keep"]), host(all, true)).unwrap(), Netns);
+        assert!(select(&args(&["-b", "netns", "--tcp-cc", "lp"]), host(all, true)).is_err());
         assert_eq!(select(&args(&["--tcp-cc", "cubic"]), host(all, true)).unwrap(), Seccomp);
         assert_eq!(select(&args(&["-b", "seccomp", "--tcp-cc", "cubic"]), host(all, true)).unwrap(), Seccomp);
 
@@ -204,6 +202,6 @@ mod tests {
         assert_eq!(select(&args(&["-b", "ebpf", "--tcp-cc", "keep"]), none).unwrap(), Ebpf);
         let err = select(&args(&["-b", "ebpf", "--tcp-cc", "lp"]), none).unwrap_err();
         assert!(err.to_string().contains("does not set a TCP congestion control"), "{err}");
-        assert!(err.hints().iter().any(|h| h.contains("`sudo netnice setup`")), "{:?}", err.hints());
+        assert!(err.hints().iter().any(|h| h.contains("`sudo netnice setup --tcp-cc lp`")), "{:?}", err.hints());
     }
 }

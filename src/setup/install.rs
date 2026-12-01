@@ -260,10 +260,10 @@ mod tests {
         let again = setup_args(&std::iter::once("netnice").chain(words.iter().map(String::as_str)).collect::<Vec<_>>());
         assert_eq!(again.bandwidth, a.bandwidth);
         assert_eq!(setup_cli_args(&setup_args(&["netnice", "setup"])), ["setup"]);
-        assert_eq!(setup_cli_args(&setup_args(&["netnice", "setup", "--tcp-cc", "lp"])), ["setup"]);
-        let a = setup_args(&["netnice", "setup", "--tcp-cc", "keep", "--persist"]);
-        assert_eq!(setup_cli_args(&a), ["setup", "--tcp-cc", "keep", "--persist"]);
-        assert_eq!(unit_cli_args(&a), ["setup", "--tcp-cc", "keep"]);
+        assert_eq!(setup_cli_args(&setup_args(&["netnice", "setup", "--tcp-cc", "keep"])), ["setup"]);
+        let a = setup_args(&["netnice", "setup", "--tcp-cc", "lp", "--persist"]);
+        assert_eq!(setup_cli_args(&a), ["setup", "--tcp-cc", "lp", "--persist"]);
+        assert_eq!(unit_cli_args(&a), ["setup", "--tcp-cc", "lp"]);
         let a = setup_args(&["netnice", "setup", "--tcp-cc", "cubic"]);
         assert_eq!(setup_cli_args(&a), ["setup", "--tcp-cc", "cubic"]);
         let t = TeardownArgs { interface: Some("wlan0".into()) };

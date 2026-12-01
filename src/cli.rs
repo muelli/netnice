@@ -18,9 +18,8 @@ SO_PRIORITY 2 (TC_PRIO_BULK) and DSCP CS1. Queueing disciplines such as cake and
 and Wi-Fi (WMM background queue), then send this traffic after other traffic. \
 Thus your backup does not stall your video stream.
 
-netnice also sets the TCP congestion control of COMMAND to TCP-LP (lp), which sends less when \
-the delay grows. It works for TCP uploads only, and not with the netns backend. In tests it had \
-no measurable effect when the queue was in the router, so do not rely on it alone.
+With --tcp-cc, netnice also sets the TCP congestion control of COMMAND. By default it does not: \
+Linux TCP-LP (lp) had no measurable effect in tests.
 
 On a wired link, the queue usually forms in the router, which ignores the marks. \
 `netnice setup --interface IFACE --bandwidth RATE` moves the queue to this host. \
@@ -132,8 +131,7 @@ pub struct RunArgs {
     #[arg(long)]
     pub block_io_uring: bool,
 
-    /// TCP congestion control of COMMAND. lp (TCP-LP) sends less when the delay grows. keep changes
-    /// nothing. The seccomp backend can set other names [default: lp]
+    /// TCP congestion control of COMMAND, for example lp (TCP-LP). keep changes nothing. The seccomp backend can set other names [default: keep]
     #[arg(long, value_name = "NAME")]
     pub tcp_cc: Option<TcpCc>,
 
@@ -153,7 +151,7 @@ impl RunArgs {
         self.down_limit.is_some() || self.up_limit.is_some()
     }
 
-    /// The value of --tcp-cc, or the default (lp).
+    /// The value of --tcp-cc, or the default (keep).
     pub fn tcp_cc(&self) -> TcpCc {
         self.tcp_cc.clone().unwrap_or_default()
     }
@@ -233,8 +231,8 @@ pub struct SetupArgs {
     #[arg(long, value_name = "RATE", requires = "interface")]
     pub bandwidth: Option<Rate>,
 
-    /// TCP congestion control that the eBPF hook sets for netnice commands. lp is TCP-LP: their uploads send
-    /// less when the delay grows. setup loads its module and allows it for all users. keep changes nothing
+    /// TCP congestion control that the eBPF hook sets for netnice commands with the same --tcp-cc, for
+    /// example lp (TCP-LP). setup loads its module and allows it for all users. keep changes nothing
     #[arg(long, value_name = "NAME", default_value_t = TcpCc::default())]
     pub tcp_cc: TcpCc,
 
@@ -329,17 +327,17 @@ mod tests {
     }
 
     #[test]
-    fn tcp_cc_defaults_to_lp() {
+    fn tcp_cc_defaults_to_keep() {
         let cli = parse(&["netnice", "true"]);
         assert_eq!(cli.run.tcp_cc, None);
-        assert_eq!(cli.run.tcp_cc(), TcpCc::Name("lp".into()));
+        assert_eq!(cli.run.tcp_cc(), TcpCc::Keep);
         let cli = parse(&["netnice", "--tcp-cc", "keep", "true"]);
         assert_eq!(cli.run.tcp_cc(), TcpCc::Keep);
         let cli = parse(&["netnice", "--tcp-cc", "cubic", "--", "true"]);
         assert_eq!(cli.run.tcp_cc(), TcpCc::Name("cubic".into()));
         assert!(Cli::try_parse_from(["netnice", "--tcp-cc", "no such", "true"]).is_err());
-        assert_eq!(setup(&["netnice", "setup"]).unwrap().tcp_cc, TcpCc::Name("lp".into()));
-        assert_eq!(setup(&["netnice", "setup", "--tcp-cc", "keep"]).unwrap().tcp_cc, TcpCc::Keep);
+        assert_eq!(setup(&["netnice", "setup"]).unwrap().tcp_cc, TcpCc::Keep);
+        assert_eq!(setup(&["netnice", "setup", "--tcp-cc", "lp"]).unwrap().tcp_cc, TcpCc::Name("lp".into()));
     }
 
     #[test]

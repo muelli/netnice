@@ -482,12 +482,12 @@ fn setup_with_a_missing_congestion_control_still_marks() {
     assert_eq!(sb.marks("netnice-1-a.scope"), MARKED);
 }
 
-/// Real TCP-LP. GitHub runners have the module tcp_lp, and setup loads it.
+/// Real TCP-LP. GitHub runners have the module tcp_lp, and setup --tcp-cc lp loads it.
 #[test]
 fn setup_sets_tcp_lp_if_the_kernel_has_it() {
     require_kernel!();
     let sb = Sandbox::new("lp");
-    assert!(sb.run(&["setup"]).status.success());
+    assert!(sb.run(&["setup", "--tcp-cc", "lp"]).status.success());
     if !read_list(AVAILABLE).iter().any(|n| n == "lp") {
         println!("skipped: the kernel has no tcp_lp");
         return;

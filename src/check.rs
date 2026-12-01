@@ -19,7 +19,7 @@ pub fn run(args: &CheckArgs) -> Result<i32> {
         writeln!(out, "{:<8} {state}", p.kind.name())?;
         print_findings(&mut out, color, &p.findings)?;
     }
-    writeln!(out, "tcp-lp")?;
+    writeln!(out, "tcp-lp (only for --tcp-cc lp)")?;
     print_findings(&mut out, color, &crate::tcpcc::findings())?;
     if let Some(iface) = &args.interface {
         writeln!(out, "interface {iface}")?;
