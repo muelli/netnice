@@ -123,6 +123,17 @@ netnice does not shape the download direction. Incoming packets carry the DSCP
 of the remote sender, not CS1, so a qdisc on your host cannot tell them apart.
 To keep a download from filling your downlink, cap it with `--down-limit`.
 
+## Does it work?
+
+An [end-to-end experiment](docs/proof.md) runs in CI. It emulates a home
+router with a 20 Mbit/s upload and a 300 ms buffer, and uploads with 4 TCP
+streams under netnice while a video, a call and a latency probe run. With
+`netnice setup --interface IFACE --bandwidth RATE`, the probe stays at 48 ms
+(p95; 322 ms without netnice), the video gets its full 20 Mbit/s (6.1 without),
+the call loses no packets, and the upload keeps 92% of its throughput. TCP-LP
+alone, without local shaping, had no measurable effect in this experiment.
+[docs/proof.md](docs/proof.md) has the numbers and the reasons.
+
 ## Bandwidth limits
 
 `--down-limit RATE` and `--up-limit RATE` cap the bandwidth of the command.
