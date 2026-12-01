@@ -70,6 +70,18 @@ jobs:
           sudo scripts/lp-kernel/run.sh --ts ${{ matrix.ts }} --out out/results --reps 3 \
             --debug "lp:b1 lp:b4 lp_o:b1 lp_m:b1 lp_f:b1 lp_m:b4 lp_f:b4"
           sudo chown -R "$(id -u):$(id -g)" out
+      - name: Print the summary and excerpts of the debug lines to the log
+        if: always()
+        run: |
+          cat out/srccheck/srccheck.txt 2>/dev/null || true
+          cat out/results/summary.md 2>/dev/null || true
+          for f in out/results/debug/*/kmsg.txt; do
+            [ -f "$f" ] || continue
+            n=$(wc -l <"$f")
+            echo "=== $f: $n lines, $(cat "$f.meta.json"); first 40, then 80 evenly spaced"
+            head -n 40 "$f"
+            awk -v n="$n" 'NR > 40 && (NR % int(n / 80 + 1)) == 0' "$f"
+          done
       - name: Summary
         if: always()
         run: |
@@ -106,6 +118,7 @@ jobs:
           args=()
           for d in art/lp-kernel-ts*/results; do [ -f "$d/config.json" ] && args+=(--root "$d"); done
           python3 scripts/lp-kernel/analyze.py summary "${args[@]}" --json combined.json >combined.md
+          cat combined.md
           cat combined.md >>"$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

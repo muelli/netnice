@@ -36,7 +36,7 @@ if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
 fi
 apt-get update -qq >/dev/null 2>&1 || true
 mkdir -p "$work/src"
-if (cd "$work/src" && apt-get source --download-only -qq "$srcpkg=$srcver" >"$work/apt-source.log" 2>&1); then
+if (cd "$work/src" && apt-get source --only-source --download-only -qq -o Acquire::Retries=5 "$srcpkg=$srcver" >"$work/apt-source.log" 2>&1); then
 	find "$work/src" -maxdepth 1 -type f -printf '%s %f\n' | tee -a "$rep"
 	orig=$(find "$work/src" -maxdepth 1 -name '*.orig.tar.*' | head -n 1)
 	if [ -n "$orig" ]; then

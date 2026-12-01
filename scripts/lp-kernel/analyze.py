@@ -231,7 +231,7 @@ def summary(roots, json_out):
             return "n/a"
         return "%s [%s..%s]" % (spec % statistics.median(v), spec % min(v), spec % max(v))
 
-    order = ["cubic", "lp", "lp_o", "lp_m", "lp_f"]
+    order = ["cubic", "reno", "lp", "lp_o", "lp_m", "lp_f"]
     ccs = sorted({k[2] for k in groups if k[2] != "none"}, key=lambda c: order.index(c) if c in order else 99)
     tsl = sorted({k[0] for k in groups})
     w("## Queue delay and throughput")
@@ -285,6 +285,20 @@ def summary(roots, json_out):
         cs = [f["ts_offset_C"] for r in runs if r["ts"] == ts for f in r["flows"] if f["ts_offset_C"] is not None]
         if cs:
             w("| %s | %d | %d | %d | %d | %d |" % (ts, len(cs), sum(1 for c in cs if c == 0), sum(1 for c in cs if c >= 1 << 29), min(cs), max(cs)))
+    w("")
+    w("## Each run with 1 bulk flow, with its C")
+    w("")
+    w("cwnd from TCP_INFO each 100 ms in the measurement window; drops = samples with cwnd <= 0.6 x the previous sample.")
+    w("")
+    w("| run | C | C >= 2^29 | bulk % | probe p50 ms | probe p95 ms | cwnd min/p50/max | cwnd drops | retrans (total) |")
+    w("|---|---|---|---|---|---|---|---|---|")
+    for r in sorted(runs, key=lambda r: (r["ts"], order.index(r["cc"]) if r["cc"] in order else 99, r["dir"])):
+        if r["setup"] != "b1" or len(r["flows"]) != 1:
+            continue
+        f = r["flows"][0]
+        w("| %s | %s | %s | %s | %s | %s | %s/%s/%s | %s | %s |" % (
+            r["dir"], f["ts_offset_C"], f["C_ge_2_29"], fmt(r["bulk_pct"]), fmt(r["probe_p50_ms"]), fmt(r["probe_p95_ms"]),
+            fmt(f["cwnd_min"], "%d"), fmt(f["cwnd_p50"], "%.0f"), fmt(f["cwnd_max"], "%d"), f["cwnd_drops_100ms"], f["retrans_end"]))
     w("")
     w("## Check of the congestion control of the bulk sockets")
     w("")
