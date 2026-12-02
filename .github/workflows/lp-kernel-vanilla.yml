@@ -70,9 +70,8 @@ jobs:
             CONFIG_VETH=y CONFIG_NAMESPACES=y CONFIG_NET_NS=y CONFIG_INET_DIAG=y
             CONFIG_INET_TCP_DIAG=y CONFIG_DYNAMIC_DEBUG=y CONFIG_DEBUG_FS=y CONFIG_HZ_1000=y
             CONFIG_HZ=1000 CONFIG_LOG_BUF_SHIFT=18)
-          args=()
-          for i in "${items[@]}"; do args+=(--configitem "$i"); done
-          vng --kconfig "${args[@]}"
+          printf '%s\n' "${items[@]}" >../lp.config
+          vng --kconfig --config ../lp.config
           make olddefconfig
           missing=0
           for i in "${items[@]}"; do
@@ -86,8 +85,7 @@ jobs:
         working-directory: linux
         run: |
           vng --user root --cpus 4 --memory 4G --rwdir "$GITHUB_WORKSPACE/out" --append loglevel=4 \
-            -- "$GITHUB_WORKSPACE/scripts/lp-kernel/guest.sh" ${{ matrix.ts }} \
-            "$GITHUB_WORKSPACE/out" "${{ matrix.debug }}"
+            --exec "$GITHUB_WORKSPACE/scripts/lp-kernel/guest.sh ${{ matrix.ts }} $GITHUB_WORKSPACE/out '${{ matrix.debug }}'"
           sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE/out" || true
       - name: Print the summary and excerpts of the debug lines
         if: always()
