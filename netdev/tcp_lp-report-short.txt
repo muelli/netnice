@@ -1,0 +1,84 @@
+To: "Wong Hoi Sing, Edison" <hswong3i@gmail.com>,
+    "Hung Hing Lun, Mike" <hlhung3i@gmail.com>,
+    Eric Dumazet <edumazet@kernel.org>,
+    Neal Cardwell <ncardwell@google.com>
+Cc: Kuniyuki Iwashima <kuniyu@google.com>,
+    "David S. Miller" <davem@davemloft.net>,
+    Jakub Kicinski <kuba@kernel.org>,
+    Paolo Abeni <pabeni@redhat.com>,
+    Willem de Bruijn <willemb@google.com>,
+    Simon Horman <horms@kernel.org>,
+    netdev@vger.kernel.org,
+    linux-kernel@vger.kernel.org
+Subject: [BUG] tcp_lp: broken one-way delay, TCP-LP acts as Reno
+
+Hi,
+
+TCP-LP (net/ipv4/tcp_lp.c) has not worked as designed since v4.10 at
+the latest. With the default tcp_timestamps=1, about 7 of 8
+connections never cut cwnd for queueing delay and behave like Reno.
+The other connections, and all with tcp_timestamps=2, cut mostly on
+arithmetic artifacts.
+Confirmed with pr_debug() traces on v7.0 and on an untainted
+v7.4-rc5 (tcp_lp.c is unchanged between them).
+
+Defects (line numbers of v7.0):
+
+1. The OWD (lines 202-204) is C + d mod 2^32. C is the peer's tsoffset
+   plus the clock difference, random per connection since v4.10
+   (95a22caee396). The code treats the OWD as absolute.
+2. sowd is a u32 holding OWD << 3, so sowd >> 3 < 2^29. If C >= 2^29
+   (7 of 8 connections), the test at lines 296-297 is always true and
+   cwnd is never cut.
+3. After a cut, lines 312-314 set owd_max = 2 * owd_min, about C above
+   owd_min. The next cut then needs a queueing delay of about 0.15 * C.
+4. 15 * (owd_max - owd_min) at line 297 is u32 and wraps above
+   286331153, which 1 and 5 make common.
+5. remote_hz is estimated per ACK from deltas of a few ticks and
+   scatters around 1000. Above 1000, LP_RESOL / remote_hz is 0, the
+   OWD becomes -rcv_tsecr, and owd_max jumps to near 2^32. This hit
+   3 to 67 % of the samples, depending on the run.
+
+Minor: a cut on the first OWD sample; a cut on every ACK when
+owd_max - owd_min < 7; cuts leave ssthresh alone, so cwnd returns to
+slow start; dead "< 0" checks on u32 values.
+
+Setup: three netns on veth, 20 Mbit/s bottleneck with a 300 ms FIFO,
+20 ms base RTT, 20 s runs, medians of 3. Vanilla v7.4-rc5:
+
+    ts  cc    probe RTT  throughput  cwnd  share vs cubic
+    1   reno  200.5 ms   95.6 %      336   51.9 %
+    1   lp    203.8 ms   95.6 %      340   52.4 %
+    2   reno  199.3 ms   95.6 %      333   52.2 %
+    2   lp     20.3 ms   32.6 %        1    7.5 %
+
+With ts=1, lp is Reno. With ts=2, it yields, but leaves two thirds of
+an idle link unused.
+
+I tested two candidate fixes (an OWD relative to a running base, and
+a rounded or long-term remote_hz). Both make the OWD follow the queue,
+but a lone flow then gets only 1.6 to 6.6 % of an idle link, cwnd 1.
+My reading: delayed ACKs add a variable ACK delay to the OWD that
+exceeds the 15 % threshold. With quickack on the receiver, the flow
+reached 17 to 21 %.
+
+Questions:
+
+1. Fix tcp_lp, or deprecate and remove it? I found no earlier report
+   of these defects. If removal is preferred, I can send the patch.
+2. If fixed: is a relative OWD (base delay as in LEDBAT) acceptable?
+   Should the peer's clock be assumed to be TCP_TS_HZ?
+3. How should the ACK delay be handled: a minimum per RTT, or an
+   RTT-based signal as in Vegas?
+
+The full analysis (traces, history, an unmerged 2018 patch, what I
+did not test) is in [1]; scripts and candidate patches in [2].
+
+The analysis, the test harness and the candidate fixes were made with
+AI assistants (Claude). The kernel traces confirm each defect.
+
+[1] https://github.com/muelli/netnice/blob/lp-kernel-evidence/netdev/tcp_lp-report.txt
+[2] https://github.com/muelli/netnice/tree/lp-kernel-evidence/scripts/lp-kernel
+
+Thanks,
+Tobias
