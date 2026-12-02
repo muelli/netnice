@@ -1,0 +1,426 @@
+To: "Wong Hoi Sing, Edison" <hswong3i@gmail.com>,
+    "Hung Hing Lun, Mike" <hlhung3i@gmail.com>,
+    Eric Dumazet <edumazet@kernel.org>,
+    Neal Cardwell <ncardwell@google.com>
+Cc: Kuniyuki Iwashima <kuniyu@google.com>,
+    "David S. Miller" <davem@davemloft.net>,
+    Jakub Kicinski <kuba@kernel.org>,
+    Paolo Abeni <pabeni@redhat.com>,
+    Willem de Bruijn <willemb@google.com>,
+    Simon Horman <horms@kernel.org>,
+    netdev@vger.kernel.org,
+    linux-kernel@vger.kernel.org
+Subject: [BUG] tcp_lp: broken one-way delay, TCP-LP acts as Reno
+
+Hi,
+
+TCP-LP (net/ipv4/tcp_lp.c) does not work as designed. With the default
+net.ipv4.tcp_timestamps=1, about 7 of 8 connections did not reduce
+cwnd for queueing delay in any of my runs, and then behave like Reno.
+In the other connections, and with tcp_timestamps=2, many of the cwnd
+reductions come from arithmetic artifacts, not from queueing delay.
+
+I found five defects in how tcp_lp.c computes and compares the one-way
+delay (OWD), plus some minor ones. I confirmed 1.1 to 1.5 and 1.6 a
+with the pr_debug() output of tcp_lp_pkts_acked() on a 7.0 kernel.
+
+I also tested two candidate fixes. They remove the defects, but then a
+lone TCP-LP flow gets only 1.6 to 6.6 % of an otherwise idle link. So I
+do not send them as fixes yet; they are in [1], and I can post them as
+an RFC series. I would like to know which direction you prefer
+(section 6).
+
+Line numbers refer to v7.0. tcp_lp.c in v7.0 is identical to the
+current mainline (v7.4-rc5).
+
+
+1. Defects
+==========
+
+1.1 The OWD contains an arbitrary per-connection constant
+---------------------------------------------------------
+
+tcp_lp_owd_calculator(), lines 202-204:
+
+    owd = tp->rx_opt.rcv_tsval * (LP_RESOL / lp->remote_hz) -
+          tp->rx_opt.rcv_tsecr * (LP_RESOL / TCP_TS_HZ);
+
+rcv_tsval is the peer's TS clock plus the peer's tsoffset. rcv_tsecr
+is our own TS clock; tcp_parse_aligned_timestamp() and
+tcp_fast_parse_options() remove our tsoffset. With tcp_timestamps=1,
+secure_tcp_seq_and_ts_off() in v7.0 derives tsoffset from a siphash of
+the 4-tuple. So, with a correct scale of 1:
+
+    owd = C + d  (mod 2^32)
+
+d is the real OWD. C is the peer's tsoffset plus the difference of the
+two clocks: uniform on [0, 2^32) and different for each connection.
+With tcp_timestamps=2, C is 0 on one host, but between two hosts it is
+still the difference of two unrelated clocks. The OWD is only
+meaningful relative to its minimum. 1.2 and 1.3 treat it as absolute.
+
+All operands are u32, so the s64 owd is never negative, and the
+"if (owd < 0)" at line 205 is dead code.
+
+Measured: the first OWD sample of a connection is C + 1 ms
+(C = 265479746 gives 265479747; C = 2847483021 gives 2847483022). C was
+measured as getsockopt(TCP_TIMESTAMP) on the accepted socket minus
+CLOCK_MONOTONIC in ms.
+
+1.2 sowd is truncated to 29 bits
+--------------------------------
+
+struct lp has "u32 sowd" (line 79), the smoothed OWD << 3.
+tcp_lp_rtt_sample() sets "lp->sowd = mowd << 3" (line 260) and adds
+the error to it (line 258), so sowd >> 3 is always below 2^29. As long
+as the scale is 1, owd_min >= C + d_min. If C >= 2^29 (probability 7/8
+with tcp_timestamps=1), the test at lines 296-297
+
+    lp->sowd >> 3 < lp->owd_min + 15 * (lp->owd_max - lp->owd_min) / 100
+
+is then true, except when the u32 sum on the right wraps (owd_min
+within about 4.3e7 of 2^32). LP_WITHIN_THR stays set,
+tcp_lp_pkts_acked() never cuts cwnd, last_drop stays 0, and
+tcp_lp_cong_avoid() always calls tcp_reno_cong_avoid().
+
+Measured (C = 2847483021, one flow, 20 s): THR set on 100 % of 19357
+debug lines, no cut after the handshake. The largest sowd >> 3 in
+all runs was 536870882 (2^29 = 536870912). Queue delay, cwnd,
+throughput and the share against cubic equal those of Reno (section 3).
+
+1.3 The reset after a cut assumes an absolute OWD
+-------------------------------------------------
+
+After a cut, lines 312-314 set:
+
+    lp->owd_min = lp->sowd >> 3;
+    lp->owd_max = lp->sowd >> 2;
+    lp->owd_max_rsv = lp->sowd >> 2;
+
+That is, owd_max = 2 * owd_min (up to rounding). With OWD = C + d,
+this puts owd_max about C above owd_min. owd_max never decreases
+between cuts. So the next cut needs a queueing delay of about 0.15 * C,
+as long as 15 * (owd_max - owd_min) does not wrap (1.4).
+
+Measured (C = 265479746, below 2^29): after the cuts, owd_max stays at
+549204768 from 9 s on. The threshold is then about owd_min + 4.26e7 ms
+(11.8 hours). sowd >> 3 stays between C + 53 and C + 123, so there is
+no further cut, and cwnd grows from 119 to 235.
+
+1.4 u32 overflow in the threshold
+---------------------------------
+
+15 * (lp->owd_max - lp->owd_min) at line 297 is u32. It wraps when
+owd_max - owd_min > 286331153, which 1.1 and 1.5 make common.
+
+Measured: owd_min 265479747 and owd_max 4292931286 give a threshold
+of 268302056 instead of 869597477. sowd >> 3 = 536747551 exceeds it,
+and cwnd is cut (trace in section 3, line at 0.23 s).
+
+1.5 The remote HZ estimate truncates the scale to 0
+---------------------------------------------------
+
+tcp_lp_remote_hz_estimator() computes, for each ACK,
+
+    m = TCP_TS_HZ * (rcv_tsval - remote_ref_time) /
+                    (rcv_tsecr - local_ref_time);
+
+from consecutive ACKs, whose deltas are a few ticks, and smooths m by
+1/64. For a Linux peer with ms timestamps (1000 Hz since v4.13), the
+result scatters around 1000 in both directions. The OWD then uses the
+integer quotient LP_RESOL / remote_hz, with LP_RESOL = TCP_TS_HZ = 1000:
+
+    remote_hz > 1000:          scale 0, owd = -rcv_tsecr (mod 2^32)
+    500 < remote_hz <= 1000:   scale 1
+    333 < remote_hz <= 500:    scale 2
+
+With scale 0, the OWD sample is 2^32 minus the echoed value of our own
+TS clock, which is unrelated to delay. It pushes owd_max_rsv, and from
+the second such sample owd_max, near 2^32, and, through the
+wrapping u32 update at line 258, also moves sowd. This does not depend
+on C, so it also happens with tcp_timestamps=2.
+
+Measured: remote_hz > 1000 on 3.3 to 3.5 % of the debug lines with
+tcp_timestamps=1 and one flow, on 20 % with four flows, and on 40 to
+55 % with tcp_timestamps=2. Example: owd_max = 4292894497, while 2^32
+minus CLOCK_MONOTONIC in ms at the start of that run was 4292895772.
+remote_hz p5 was 569 to 747 (minimum 399), so scale 2 also occurs.
+
+With tcp_timestamps=2 (C = 0), an outlier set owd_max to 4293153880
+while owd_min was 1. The threshold then wraps (1.4) to 42677661. In
+the sampled lines from 16.9 s to the end of that run [3], the flag
+stays 00013 (THR set) while cwnd grows from 84 to 196; the BDP is about
+35 packets.
+
+1.6 Minor
+---------
+
+a) First OWD sample: owd_min = owd_max = sowd >> 3, so the threshold
+   equals sowd >> 3, the "<" test fails, and the connection cuts cwnd
+   on its first OWD sample. This happens whenever the first sample is
+   below 2^29 (see the traces with C < 2^29 and C = 0).
+
+b) The OWD has a resolution of 1 ms. If owd_max - owd_min < 7, the 15 %
+   term is 0, and cwnd is cut on every ACK on which
+   sowd >> 3 >= owd_min.
+
+c) A cut sets only cwnd, not ssthresh. Whenever a cut leaves cwnd below
+   ssthresh, which is always so before the first loss, cwnd grows again
+   in slow start. The comment at line 121 promises additive increase.
+
+d) In tcp_lp_remote_hz_estimator(), "if (m < 0)" is dead code (m is
+   computed in u32), and TCP_TS_HZ * delta wraps if the peer's TS clock
+   advances by more than 4294967 ticks between two ACKs, or goes
+   backwards (reordered ACK).
+
+
+2. Combined effect
+==================
+
+tcp_timestamps=1 (default), C >= 2^29, 7 of 8 connections:
+    No cut in my runs (1.2); TCP-LP then acts as Reno.
+
+tcp_timestamps=1, C < 2^29:
+    Cuts depend on outliers (1.5) and wrapped thresholds (1.4). After a
+    cut, 1.3 can block further cuts for a long time.
+
+tcp_timestamps=2, one host (C = 0):
+    The OWD is right while the scale is 1. remote_hz was above 1000 on
+    40 to 55 % of the debug lines; each OWD sample taken then is wrong
+    (1.5).
+
+Two hosts:
+    C is the difference of two unrelated clocks for any setting, so
+    the cases for C >= 2^29 and C < 2^29 above apply.
+
+
+3. Measurements on a real kernel
+================================
+
+Kernel: Ubuntu 7.0.0-1018-aws (7.0.14 stable), HZ=1000, gcc-13. Its
+tcp_lp.c is byte-identical to v7.0. The Ubuntu delta has no hunk for
+it, and the disassembly of the distribution tcp_lp.ko equals that of
+my rebuild ("lp_o" below, same source, renamed).
+
+Setup: three network namespaces (client, router, server) on veth. tbf
+20 Mbit/s with a 300 ms FIFO on the upload, 20 ms netem on the server
+egress only. tcp_timestamps set in client and server namespace, the
+same value in both. A cubic probe sends 64 bytes every 50 ms and
+measures the RTT (idle: 20.4 ms). Bulk uploads with the congestion
+control under test. 5 s warm-up, 20 s measurement, 3 repetitions,
+medians with [min..max]. Throughput in % of 20 Mbit/s (95.6 % is the
+maximum).
+
+One bulk flow alone:
+
+    ts  cc       probe RTT p50   bulk throughput   cwnd p50
+    1   cubic    281.4 ms        95.6 %            465
+    1   reno     203.5 ms        95.6 %            340
+    1   lp       200.9 ms        95.6 %            336
+    1   lp_o     202.2 ms        95.6 %            338
+    2   reno     203.8 ms        95.6 %            340
+    2   lp        20.4 ms        23.3 % [10.6..39.0]  1
+    2   lp_o      20.3 ms        13.7 % [6.4..25.0]   1
+
+Four bulk flows: with ts=1, lp gives a probe RTT p50 of 265.3 ms
+(reno 269.8, cubic 284.0) at 95.6 %. With ts=2: 39.6 ms
+[20.3..62.5] at 84.9 % [62.4..92.6].
+
+One flow against one cubic flow, share of the first flow:
+
+    cc       ts=1                 ts=2
+    reno     52.2 %               51.9 %
+    lp       51.6 % [51.2..56.0]  2.3 % [0.4..6.1]
+
+With ts=1, 115 of 137 measured C values were >= 2^29.
+
+pr_debug() of tcp_lp_pkts_acked(), fields: flag (octal: 01 RHZ,
+02 OWD, 010 WITHIN_THR, 020 WITHIN_INF), cwnd, remote_hz, owd_min,
+owd_max, sowd >> 3. Time since the start of the flow.
+
+C = 2847483021 (>= 2^29), one flow:
+
+    [ 0.02 s] 00010|  10|    0| 4294967295|          0|         0
+    [ 4.78 s] 00013| 278|  928| 2847483022| 4292894497|  42474769
+
+THR is set on all later lines; the sampled ones show flag 00013 and
+the same owd_min and owd_max. cwnd grows to 1072.
+
+C = 265479746 (< 2^29), one flow:
+
+    [ 0.04 s] 00003|  20| 1000|  265479747|  265479747| 265479747
+    [ 0.04 s] 00033|  12| 1000|  265479747|  530959494| 265479747
+    [ 0.23 s] 00013| 200| 1225|  265479747| 4292931286|    149884
+    [ 0.23 s] 00003| 207| 1226|  265479747| 4292931286| 536747551
+    [ 0.24 s] 00033| 110| 1232|  536747551| 1073495102| 469399597
+    [ 9.17 s] 00033|   1|  512|  265479805|  549204768| 265696748
+    [13.93 s] 00013| 119|  683|  265479747|  549204768| 265479799
+    [26.45 s] 00013| 235|  656|  265479747|  549204768| 265479869
+
+Line 1: first-sample cut (1.6 a). Line 3: remote_hz 1225, scale 0,
+owd_max near 2^32 (1.5), and sowd wraps. Line 4: cut by the wrapped
+threshold (1.4). Line 5: the reset sets owd_max = 2 * owd_min (1.3).
+From line 7 on: no cut, because of 1.3.
+
+C = 0 (tcp_timestamps=2), one flow:
+
+    [ 0.04 s] 00003|  34| 1000|          2|          2|         2
+    [ 0.04 s] 00023|   1| 1000|          2|          4|         2
+    [ 2.91 s] 00033| 502|  937|        270|        675|       284
+    [10.96 s] 00013| 306| 1168|  536762544| 4293072820|   7911483
+    [13.98 s] 00033|   1|  663|        283|        702|       284
+
+Line 4: after scale-0 samples and a reset, owd_min is above sowd >> 3,
+so the flow is within the threshold at cwnd 306.
+
+The scripts are in [1]. The full logs are in the CI run [2], which
+needs a GitHub login.
+
+
+4. Candidate fixes
+==================
+
+I tested two candidates; both are in [1].
+
+A: Round the scale with DIV_ROUND_CLOSEST(LP_RESOL, remote_hz) and
+   subtract a per-connection base from the OWD. The base is set on the
+   first sample so that the OWD does not exceed the RTT, and it
+   follows any new minimum.
+
+B: Estimate remote_hz over at least 1 s instead of per ACK, with signed
+   deltas. Subtract a base, set so that the first sample is RTT / 2.
+   Reset sowd, owd_min and owd_max with the base. Cap the OWD.
+
+In the measurement runs, both keep the OWD in the range of the RTT,
+and the decisions follow the queue. Probe RTT p50 is 20.2 to
+20.4 ms in all runs. But a lone flow starves:
+
+                 one flow       four flows      vs cubic
+    A  ts=1      1.8 %          7.0 %           3.3 %
+    A  ts=2      6.1 %          22.3 %          2.7 %
+    B  ts=1      1.6 %          6.4 %           1.0 %
+    B  ts=2      6.6 %          23.5 %          1.3 %
+
+cwnd p50 is 1 in every case. My interpretation: with cwnd 1 (and
+whenever a single segment is outstanding), the receiver delays its
+ACK, and rcv_tsval is taken when the ACK is sent,
+so the ACK delay is part of the OWD. Bulk srtt was 38 to 48 ms against
+a probe RTT of 20.3 ms. The ACK delay varies by more than 15 % of the
+OWD range, so the flow cuts again. Supporting this: with
+"ip route ... quickack 1" on the receiver, one flow with ts=1 rose
+from 1.8 to 21.0 % (A) and from 1.6 to 16.6 % (B). Even then it stays
+far below the link rate.
+
+Further problems with the candidates:
+
+- A: a remote_hz below 667 rounds to a scale of 2. In one four-flow
+  run [3], a remote_hz of 600 occurred early, owd_min
+  reached 533267365, and the run had 95.6 % throughput (7.0 % in the
+  other runs of A), so at least one flow stopped reacting.
+- B: over 1 s of slow start, the growing queue biases the estimate to
+  1186 to 1296 for a 1000 Hz peer. It still rounds to a scale of 1.
+- B: no OWD sample until 1.31 s, when slow start (cwnd 540) has
+  already filled the queue. The base is then anchored to a filled
+  queue.
+
+
+5. History
+==========
+
+The code of 1.1 to 1.5 is in v2.6.18, where tcp_lp.c was added
+(7c106d7e782b, "[TCP]: TCP Low Priority congestion control"): "u32
+sowd;", "lp->sowd = mowd << 3;", "lp->owd_max = lp->sowd >> 2;", the
+u32 "15 * (lp->owd_max - lp->owd_min)", and "LP_RESOL / lp->remote_hz"
+with LP_RESOL 1000. The only later fixes to tcp_lp.c are two oops
+fixes in 2006 (3795da47e82e, bfbea8a8869a; the second keeps remote_hz
+from being 0) and a wraparound fix of the inference window in 2017
+(a9f11f963a54). The other commits change APIs, the clock and comments.
+None fixes 1.1 to 1.5.
+
+One unmerged patch touched this code: "tcp_lp: use 64-bit arithmetic
+instead of 32-bit" (Gustavo A. R. Silva, 2018-02-01, Coverity IDs
+200687 to 200689). It casts operands to s64 in
+tcp_lp_remote_hz_estimator() and in the OWD expression of 1.1. The
+kbuild robot reported __divdi3 undefined on i386 (the s64 division in
+the estimator), and no v2 followed. It would not have fixed 1.1 to 1.5:
+with s64 operands the OWD is |rcv_tsval * scale - rcv_tsecr|, which
+still contains C. For connections where that difference is negative,
+the OWD would fall as the real delay rises. With scale 0 (1.5) it would
+be rcv_tsecr, still unrelated to delay. 1.2 to 1.4 are untouched.
+
+Before v4.10, the TS clock was jiffies (HZ ticks per second). On one
+host C was 0, but
+between two hosts C was the difference of the two jiffies counters. If
+the receiver's clock was behind, C wrapped to near 2^32.
+
+Since v4.10 (95a22caee396, "tcp: randomize tcp timestamp offsets for
+each connection") C is random also on one host: per connection in
+v4.10, per address pair from v4.11 (28ee1b746f49, "secure_seq:
+downgrade to per-host timestamp offsets") to v6.19, and per connection
+again since v7.0 (165573e41f2f, "tcp: secure_seq: add back ports to
+TS offset").
+
+Since v4.13 (9a568de4818d, "tcp: switch TCP TS option (RFC 7323) to 1ms
+clock"), Linux peers use a 1000 Hz TS clock (1 MHz with the usec TS
+option, v6.7 and later), and LP_RESOL is TCP_TS_HZ. The truncation of
+1.5 is older: for a peer whose tick rate divides 1000, the true scale
+was always exactly at a truncation boundary.
+
+So TCP-LP has never worked between two hosts unless the clocks
+happened to fit, and has not worked with default settings on one host
+since v4.10.
+
+
+6. Questions
+============
+
+1. Should tcp_lp be fixed, or deprecated and removed? It has acted as
+   Reno for most connections for years. I found no earlier report of
+   1.1 to 1.5 in the lore archive and no fix in the git history.
+
+2. If fixed: is a relative OWD (OWD minus its running minimum, as in
+   LEDBAT's base delay) acceptable? For the peer's clock rate, is it
+   better to assume TCP_TS_HZ, or to estimate it over a long interval?
+
+3. Delayed ACKs put the ACK delay into every timestamp-based OWD. Should
+   TCP-LP filter it, for example with a minimum per RTT? Or is a delay
+   signal based on the RTT (like Vegas) a better
+   basis than the one-way delay?
+
+I can send the fixes for 1.1 to 1.6 as an RFC series once the
+direction is clear.
+
+
+7. Not tested
+=============
+
+- Two hosts or two different kernels; peers other than Linux; peers
+  with a TS clock other than 1000 Hz.
+- IPv6, ECN, real WAN paths, runs longer than 20 s.
+- The candidate patches were built as out-of-tree modules against
+  linux-headers. I did not build them in tree with W=1 or sparse, and
+  did not run packetdrill or the selftests.
+- Only one kernel build (7.0.0-1018-aws), a distribution kernel; not
+  tested on a vanilla mainline build. The rows "lp" use its in-tree
+  tcp_lp.ko, but the out-of-tree modules of section 4 were loaded in
+  the same boot, so the kernel was tainted. The ts=1 and ts=2 runs
+  were on two VMs with the same kernel.
+- The traces with four flows mix the lines of all flows, because the
+  pr_debug() line does not name the socket.
+
+
+8. Tools
+========
+
+The analysis, the user space simulations, the test harness and the
+candidate fixes were made with AI assistants (Claude). Two further
+model reviews checked the analysis. The real-kernel traces above
+confirm each defect in section 1.
+
+[1] https://github.com/muelli/netnice/tree/lp-kernel-evidence/scripts/lp-kernel
+[2] https://github.com/muelli/netnice/actions/runs/46690177111
+[3] https://github.com/muelli/netnice/actions/runs/46681569498
+    (an earlier run with the same modules and setup)
+
+Thanks,
+Tobias
