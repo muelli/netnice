@@ -22,7 +22,8 @@ reductions come from arithmetic artifacts, not from queueing delay.
 
 I found five defects in how tcp_lp.c computes and compares the one-way
 delay (OWD), plus some minor ones. I confirmed 1.1 to 1.5 and 1.6 a
-with the pr_debug() output of tcp_lp_pkts_acked() on a 7.0 kernel.
+with the pr_debug() output of tcp_lp_pkts_acked() on a 7.0
+distribution kernel and on an untainted vanilla v7.4-rc5 build.
 
 I also tested two candidate fixes. They remove the defects, but then a
 lone TCP-LP flow gets only 1.6 to 6.6 % of an otherwise idle link. So I
@@ -234,6 +235,32 @@ One flow against one cubic flow, share of the first flow:
 
 With ts=1, 115 of 137 measured C values were >= 2^29.
 
+Vanilla mainline: the same setup with cubic, reno and lp on v7.4-rc5
+(fe6ff8d5d675), HZ=1000, tcp_lp built in, booted under KVM with
+virtme-ng (4 vCPUs). No modules loaded; taint 0 before and after the
+runs [4].
+
+    ts  cc       probe RTT p50   bulk throughput        cwnd p50
+    1   cubic    281.6 ms        95.6 %                 465
+    1   reno     200.5 ms        95.6 %                 336
+    1   lp       203.8 ms        95.6 %                 340
+    2   reno     199.3 ms        95.6 %                 333
+    2   lp        20.3 ms        32.6 % [24.2..35.1]    1
+
+Four bulk flows: with ts=1, lp 251.4 ms [229.6..287.1] at 95.7 %
+(reno 288.3, cubic 282.3). With ts=2: 66.6 ms [20.3..71.0] at 89.7 %
+[63.8..91.7]. Against one cubic flow, the share of lp is 52.4 %
+[31.4..54.7] with ts=1 and 7.5 % [0.2..9.0] with ts=2 (reno: 51.9 %
+and 52.2 %). 51 of 65 C values were >= 2^29.
+
+The traces show the same patterns as below. C = 3479389186: owd_min
+stays at C, and THR is set on every line but the first. That line has
+all fields 0 (before tcp_lp_init(); cwnd is 10 again on the next line),
+so the flow never reduces cwnd for delay. C = 264623906: remote_hz >
+1000 on 67 % of the lines, owd_max 4293980574 to 4294005586, 84 cuts.
+ts=2: remote_hz > 1000 on 50 % of the lines, owd_max up to 4294027765,
+688 cuts.
+
 pr_debug() of tcp_lp_pkts_acked(), fields: flag (octal: 01 RHZ,
 02 OWD, 010 WITHIN_THR, 020 WITHIN_INF), cwnd, remote_hz, owd_min,
 owd_max, sowd >> 3. Time since the start of the flow.
@@ -400,11 +427,12 @@ direction is clear.
 - The candidate patches were built as out-of-tree modules against
   linux-headers. I did not build them in tree with W=1 or sparse, and
   did not run packetdrill or the selftests.
-- Only one kernel build (7.0.0-1018-aws), a distribution kernel; not
-  tested on a vanilla mainline build. The rows "lp" use its in-tree
-  tcp_lp.ko, but the out-of-tree modules of section 4 were loaded in
-  the same boot, so the kernel was tainted. The ts=1 and ts=2 runs
-  were on two VMs with the same kernel.
+- Two kernel builds. On the distribution kernel (7.0.0-1018-aws), the
+  rows "lp" use its in-tree tcp_lp.ko, but the out-of-tree modules of
+  section 4 were loaded in the same boot, so that kernel was tainted.
+  The vanilla v7.4-rc5 build ran only cubic, reno and lp, untainted;
+  the candidates were not run on it. The ts=1 and ts=2 runs were on
+  separate VMs.
 - The traces with four flows mix the lines of all flows, because the
   pr_debug() line does not name the socket.
 
@@ -421,6 +449,9 @@ confirm each defect in section 1.
 [2] https://github.com/muelli/netnice/actions/runs/46690177111
 [3] https://github.com/muelli/netnice/actions/runs/46681569498
     (an earlier run with the same modules and setup)
+[4] https://github.com/muelli/netnice/actions/runs/46793655209
+    (vanilla v7.4-rc5; .github/workflows/lp-kernel-vanilla.yml and
+    scripts/lp-kernel/guest.sh)
 
 Thanks,
 Tobias
