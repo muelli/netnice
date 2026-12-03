@@ -55,10 +55,10 @@ Setup: three netns on veth, 20 Mbit/s bottleneck with a 300 ms FIFO,
 With ts=1, lp is Reno. With ts=2, it yields, but leaves two thirds of
 an idle link unused.
 
-I tested two candidate fixes (an OWD relative to a running base, and
-a rounded or long-term remote_hz). Both make the OWD follow the queue,
-but a lone flow then gets only 1.6 to 6.6 % of an idle link, cwnd 1.
-My reading: delayed ACKs add a variable ACK delay to the OWD that
+Fixing the arithmetic alone is not enough. In a test with an OWD
+relative to a running base and a corrected remote_hz, the OWD
+followed the queue, but a lone flow got only 1.6 to 6.6 % of an idle
+link, cwnd 1. My reading: delayed ACKs add a variable ACK delay to the OWD that
 exceeds the 15 % threshold. With quickack on the receiver, the flow
 reached 17 to 21 %.
 
@@ -71,14 +71,11 @@ Questions:
 3. How should the ACK delay be handled: a minimum per RTT, or an
    RTT-based signal as in Vegas?
 
-The full analysis (traces, history, an unmerged 2018 patch, what I
-did not test) is in [1]; scripts and candidate patches in [2].
+I can send the reproducer (a shell script with network namespaces,
+tbf and netem; one host, root) and the full traces.
 
-The analysis, the test harness and the candidate fixes were made with
-AI assistants (Claude). The kernel traces confirm each defect.
-
-[1] https://github.com/muelli/netnice/blob/lp-kernel-evidence/netdev/tcp_lp-report.txt
-[2] https://github.com/muelli/netnice/tree/lp-kernel-evidence/scripts/lp-kernel
+The analysis and the test harness were made with AI assistants
+(Claude). The kernel traces confirm each defect.
 
 Thanks,
 Tobias
