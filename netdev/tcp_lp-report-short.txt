@@ -58,9 +58,9 @@ an idle link unused.
 Fixing the arithmetic alone is not enough. In a test with an OWD
 relative to a running base and a corrected remote_hz, the OWD
 followed the queue, but a lone flow got only 1.6 to 6.6 % of an idle
-link, cwnd 1. My reading: delayed ACKs add a variable ACK delay to the OWD that
-exceeds the 15 % threshold. With quickack on the receiver, the flow
-reached 17 to 21 %.
+link, cwnd 1. My reading: delayed ACKs add a variable ACK delay to
+the OWD that exceeds the 15 % threshold. With quickack on the
+receiver, the flow reached 17 to 21 %.
 
 Questions:
 
