@@ -18,9 +18,8 @@ TCP-LP (net/ipv4/tcp_lp.c) has not worked as designed since v4.10 at
 the latest. With the default tcp_timestamps=1, about 7 of 8
 connections never cut cwnd for queueing delay and behave like Reno.
 The other connections, and all with tcp_timestamps=2, cut mostly on
-arithmetic artifacts.
-Confirmed with pr_debug() traces on v7.0 and on an untainted
-v7.4-rc5 (tcp_lp.c is unchanged between them).
+arithmetic artifacts. Confirmed with pr_debug() traces on v7.0 and on
+an untainted v7.4-rc5 (tcp_lp.c is unchanged between them).
 
 Defects (line numbers of v7.0):
 
@@ -37,7 +36,8 @@ Defects (line numbers of v7.0):
 5. remote_hz is estimated per ACK from deltas of a few ticks and
    scatters around 1000. Above 1000, LP_RESOL / remote_hz is 0, the
    OWD becomes -rcv_tsecr, and owd_max jumps to near 2^32. This hit
-   3 to 67 % of the samples, depending on the run.
+   3 to 67 % of the samples: usually 3 to 5 % with one flow and
+   tcp_timestamps=1, and 40 to 55 % with tcp_timestamps=2.
 
 Minor: a cut on the first OWD sample; a cut on every ACK when
 owd_max - owd_min < 7; cuts leave ssthresh alone, so cwnd returns to
@@ -55,8 +55,8 @@ Setup: three netns on veth, 20 Mbit/s bottleneck with a 300 ms FIFO,
 With ts=1, lp is Reno. With ts=2, it yields, but leaves two thirds of
 an idle link unused.
 
-Fixing the arithmetic alone is not enough. In a test with an OWD
-relative to a running base and a corrected remote_hz, the OWD
+Fixing the arithmetic alone is not enough. In a test on v7.0 with an
+OWD relative to a running base and a corrected remote_hz, the OWD
 followed the queue, but a lone flow got only 1.6 to 6.6 % of an idle
 link, cwnd 1. My reading: delayed ACKs add a variable ACK delay to
 the OWD that exceeds the 15 % threshold. With quickack on the
