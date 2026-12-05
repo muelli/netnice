@@ -1,0 +1,40 @@
+To: Eric Dumazet <edumazet@kernel.org>,
+    Neal Cardwell <ncardwell@google.com>
+Cc: Kuniyuki Iwashima <kuniyu@google.com>,
+    "David S. Miller" <davem@davemloft.net>,
+    Jakub Kicinski <kuba@kernel.org>,
+    Paolo Abeni <pabeni@redhat.com>,
+    Simon Horman <horms@kernel.org>,
+    netdev@vger.kernel.org
+Subject: [BUG] tcp_lp: does not back off for most connections
+
+Hi,
+
+I am not a TCP developer, so please bear with me. While testing TCP-LP
+(net/ipv4/tcp_lp.c) with the help of an AI assistant (Claude), I found
+that with the default tcp_timestamps=1 it does not back off for
+queueing delay in most connections, and then behaves like Reno.
+
+Likely cause, as far as I understand it: the one-way delay contains
+the random per-connection TS offset, so it can be any 32-bit value.
+sowd holds the smoothed delay times 8 in a u32 (line 79 in v7.0), so
+sowd >> 3 stays below 2^29. With an offset above 2^29, sowd >> 3 is
+below owd_min, the test at lines 296-297 is always true, and cwnd is
+never cut. For a uniform offset that is 7 of 8 connections; in my
+runs it was 166 of 202.
+
+Measured on an untainted v7.4-rc5 (tcp_lp.c is unchanged since v7.0),
+20 Mbit/s bottleneck with a 300 ms FIFO, 20 ms base RTT. With one
+flow, TCP-LP gave a probe RTT of 203.8 ms (Reno 200.5 ms) and took
+52.4 % against one cubic flow (Reno 51.9 %). In the pr_debug() output
+of tcp_lp_pkts_acked() for a connection with offset 3479389186,
+LP_WITHIN_THR is set on every line after the first.
+
+There seem to be further problems in the same code (the remote_hz
+estimate, a u32 overflow in the threshold), but I cannot judge those
+well. I can send the reproducer script and the traces.
+
+Could someone who knows this code take a look?
+
+Thanks,
+Tobias
