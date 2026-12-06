@@ -1,0 +1,80 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Checks netdev/tcp_lp-repro.sh on a vanilla mainline kernel booted under KVM with virtme-ng.
+name: TCP-LP reproducer
+
+on:
+  push:
+    branches: [lp-repro]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lp-repro-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  KTAG: v7.4-rc5
+  # sha256 of net/ipv4/tcp_lp.c in v7.0, as in build.sh
+  LP_SHA: 6c9cbcb7ee222e6f9a1c0681bfb29d99e0d6a6f86e70d630330339b59142b483
+
+jobs:
+  measure:
+    name: reproducer
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
+            sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+      - name: Install build tools and virtme-ng
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends build-essential flex bison bc libelf-dev \
+            libssl-dev qemu-system-x86 virtme-ng iproute2 python3 procps iperf3 iputils-ping 2>&1 | tail -n 5
+          vng --version
+      - name: Fetch mainline ${{ env.KTAG }}
+        run: |
+          git clone -q --depth 1 --branch "$KTAG" https://github.com/torvalds/linux.git linux
+          mkdir -p out
+          {
+            echo "tag: $KTAG"
+            echo "commit: $(git -C linux rev-parse HEAD)"
+            echo "tcp_lp.c sha256: $(sha256sum linux/net/ipv4/tcp_lp.c | cut -d' ' -f1)"
+            echo "v7.0 sha256:     $LP_SHA"
+          } | tee out/kernel-source.txt
+          test "$(sha256sum linux/net/ipv4/tcp_lp.c | cut -d' ' -f1)" = "$LP_SHA"
+      - name: Configure and build
+        working-directory: linux
+        run: |
+          items=(CONFIG_TCP_CONG_ADVANCED=y CONFIG_TCP_CONG_LP=y CONFIG_TCP_CONG_CUBIC=y
+            CONFIG_DEFAULT_CUBIC=y CONFIG_NET_SCHED=y CONFIG_NET_SCH_TBF=y CONFIG_NET_SCH_NETEM=y
+            CONFIG_VETH=y CONFIG_NAMESPACES=y CONFIG_NET_NS=y CONFIG_INET_DIAG=y
+            CONFIG_INET_TCP_DIAG=y CONFIG_DYNAMIC_DEBUG=y CONFIG_DEBUG_FS=y CONFIG_HZ_1000=y
+            CONFIG_HZ=1000 CONFIG_LOG_BUF_SHIFT=18)
+          printf '%s\n' "${items[@]}" >../lp.config
+          vng --kconfig --config ../lp.config
+          make olddefconfig
+          missing=0
+          for i in "${items[@]}"; do
+            grep -qx "$i" .config || { echo "missing: $i"; missing=1; }
+          done
+          [ "$missing" -eq 0 ]
+          make -s -j"$(nproc)"
+          cp .config ../out/kernel-config.txt
+          make -s kernelrelease | tee ../out/kernelrelease.txt
+      - name: Run the reproducer in the guest
+        working-directory: linux
+        run: |
+          vng --user root --cpus 4 --memory 4G --append loglevel=4 --exec \
+            "mkdir -p /run/netns; $GITHUB_WORKSPACE/netdev/tcp_lp-repro.sh 1 16; $GITHUB_WORKSPACE/netdev/tcp_lp-repro.sh 2 4" \
+            2>&1 | tee ../repro.txt
+          grep -q 'LP_WITHIN_THR' ../repro.txt
