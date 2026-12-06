@@ -2,10 +2,11 @@
 # SPDX-License-Identifier: GPL-2.0
 # TCP-LP reproducer: one TCP-LP upload at a time through a 20 Mbit/s
 # bottleneck with a 300 ms FIFO and a 20 ms base RTT, in three network
-# namespaces. For each connection it counts the pr_debug() lines of
-# tcp_lp_pkts_acked() that have LP_WITHIN_THR (010) set. If it is set on
-# every line, the connection never cuts cwnd for delay, and the ping RTT
-# shows a full queue (about 300 ms).
+# namespaces. For each connection it reads the pr_debug() lines of
+# tcp_lp_pkts_acked(): "no THR" counts the lines without LP_WITHIN_THR
+# (010), on which TCP-LP cuts cwnd; owd_min is from the last line and is
+# about the TS offset C. With C >= 2^29 (536870912), at most one line
+# (the first, all fields 0) lacks THR: TCP-LP never cuts for delay.
 # Needs root, iproute2, iperf3, ping, CONFIG_DYNAMIC_DEBUG and debugfs.
 # Usage: tcp_lp-repro.sh [tcp_timestamps (default 1)] [connections (8)]
 set -eu
@@ -47,7 +48,7 @@ $s sysctl -qw net.ipv4.tcp_timestamps="$ts"
 $s iperf3 -s -D
 sleep 1
 echo "tcp_timestamps=$ts, kernel $(uname -r)"
-echo "conn  lines  LP_WITHIN_THR  ping avg"
+echo "conn  lines  no THR     owd_min  ping avg"
 for i in $(seq "$n"); do
 	dmesg -C
 	dmesg -w >"$tmp/log" &
@@ -61,9 +62,8 @@ for i in $(seq "$n"); do
 	sleep 0.5
 	kill $log
 	awk -F'|' -v i="$i" -v p="$(awk -F/ '/^rtt/ { print $5 }' "$tmp/ping")" '
-		/TCP-LP:/ { f = $1; sub(/.*TCP-LP: */, "", f); n++
-			    if (substr(f, length(f) - 1, 1) % 2) t++ }
-		END { printf "%4d  %5d  %11.1f %%  %5.0f ms\n", i, n,
-			    n ? 100 * t / n : 0, p }
+		/TCP-LP:/ { f = $1; sub(/.*TCP-LP: */, "", f); n++; m = $4 + 0
+			    if (!(substr(f, length(f) - 1, 1) % 2)) u++ }
+		END { printf "%4d  %5d  %6d  %10u  %5.0f ms\n", i, n, u, m, p }
 	' "$tmp/log"
 done
