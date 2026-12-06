@@ -4,9 +4,9 @@
 # bottleneck with a 300 ms FIFO and a 20 ms base RTT, in three network
 # namespaces. For each connection it reads the pr_debug() lines of
 # tcp_lp_pkts_acked(): "no THR" counts the lines without LP_WITHIN_THR
-# (010), on which TCP-LP cuts cwnd; owd_min is from the last line and is
-# about the TS offset C. With C >= 2^29 (536870912), at most one line
-# (the first, all fields 0) lacks THR: TCP-LP never cuts for delay.
+# (010), on which TCP-LP cuts cwnd; owd_min is from the last line. If
+# there was no cut, owd_min is about the TS offset C. With C >= 2^29
+# (536870912), at most one line lacks THR: TCP-LP never cuts for delay.
 # Needs root, iproute2, iperf3, ping, CONFIG_DYNAMIC_DEBUG and debugfs.
 # Usage: tcp_lp-repro.sh [tcp_timestamps (default 1)] [connections (8)]
 set -eu

@@ -77,4 +77,4 @@ jobs:
           vng --user root --cpus 4 --memory 4G --append loglevel=4 --exec \
             "mkdir -p /run/netns; $GITHUB_WORKSPACE/netdev/tcp_lp-repro.sh 1 16; $GITHUB_WORKSPACE/netdev/tcp_lp-repro.sh 2 4" \
             2>&1 | tee ../repro.txt
-          grep -q 'LP_WITHIN_THR' ../repro.txt
+          grep -q 'no THR' ../repro.txt
