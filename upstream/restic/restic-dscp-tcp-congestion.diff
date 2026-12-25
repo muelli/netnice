@@ -1,0 +1,462 @@
+diff --git a/changelog/unreleased/issue-XXXX b/changelog/unreleased/issue-XXXX
+new file mode 100644
+index 0000000..7c28c80
+--- /dev/null
++++ b/changelog/unreleased/issue-XXXX
+@@ -0,0 +1,10 @@
++Enhancement: Allow marking backend connections as low priority traffic
++
++Restic now supports the options `--dscp` and `--tcp-congestion`, or the
++environment variables `RESTIC_DSCP` and `RESTIC_TCP_CONGESTION`. They set the
++DSCP value (for example `CS1` or `LE`) and the TCP congestion control (for
++example `lp`) of the connections to HTTP-based backends, so that a router or
++queueing discipline that honors them can send other traffic first.
++
++https://github.com/restic/restic/issues/XXXX
++https://github.com/restic/restic/pull/XXXX
+diff --git a/doc/047_tuning_parameters.rst b/doc/047_tuning_parameters.rst
+index 73cd360..cc025ac 100644
+--- a/doc/047_tuning_parameters.rst
++++ b/doc/047_tuning_parameters.rst
+@@ -44,6 +44,29 @@ upload times for single temporary packs, which can lead to more disk wear on SSD
+ :ref:`pack_size`).
+ 
+ 
++Network priority
++================
++
++A backup can fill the upload of a slow internet connection and slow down other
++traffic. Besides limiting the bandwidth with ``--limit-upload``, restic can mark
++its connections as low priority traffic, so that other traffic goes first:
++
++- ``--dscp`` sets the DSCP value of the IP packets, either as a name such as
++  ``CS1`` or ``LE`` (lower effort, RFC 8622), or as a number from 0 to 63.
++  A router or a queueing discipline that honors these values, for example
++  ``cake`` with ``diffserv4`` on Linux, or the background queue of Wi-Fi, then
++  sends other traffic first. Most routers on the internet ignore the value.
++- ``--tcp-congestion`` sets the TCP congestion control, for example ``lp``
++  (TCP Low Priority) or ``bbr``. This is supported on Linux, FreeBSD and
++  Solaris. On Linux, a user without root privileges can only use the names
++  listed in ``net.ipv4.tcp_allowed_congestion_control``.
++
++Both options can also be set with the environment variables ``RESTIC_DSCP`` and
++``RESTIC_TCP_CONGESTION``. They apply to the HTTP-based backends: REST, S3,
++Azure, Google Cloud Storage, Backblaze B2 and Swift. For the SFTP backend, use
++the ``IPQoS`` option of SSH instead. The rclone backend is not affected.
++
++
+ CPU usage
+ =========
+ 
+diff --git a/doc/manual_rest.rst b/doc/manual_rest.rst
+index 71eefe0..a9f18ec 100644
+--- a/doc/manual_rest.rst
++++ b/doc/manual_rest.rst
+@@ -59,6 +59,7 @@ Usage help is available:
+           --cache-dir directory              set the cache directory. (default: use system default cache directory)
+           --cleanup-cache                    auto remove old cache directories
+           --compression mode                 compression mode (only available for repository format version 2), one of (auto|off|fastest|better|max) (default: $RESTIC_COMPRESSION) (default auto)
++          --dscp value                       set the DSCP value of connections to HTTP-based backends, a name such as CS1 or LE, or a number (default: $RESTIC_DSCP)
+       -h, --help                             help for restic
+           --http-user-agent string           set a http user agent for outgoing http requests
+           --insecure-no-password             use an empty password for the repository, must be passed to every restic command (insecure)
+@@ -79,6 +80,7 @@ Usage help is available:
+           --repository-file file             file to read the repository location from (default: $RESTIC_REPOSITORY_FILE)
+           --retry-lock duration              retry to lock the repository if it is already locked, takes a value like 5m or 2h (default: no retries)
+           --stuck-request-timeout duration   duration after which to retry stuck requests (default 5m0s)
++          --tcp-congestion name              set the TCP congestion control name of connections to HTTP-based backends (default: $RESTIC_TCP_CONGESTION)
+           --tls-client-cert file             path to a file containing PEM encoded TLS client certificate and private key (default: $RESTIC_TLS_CLIENT_CERT)
+       -v, --verbose                          be verbose (specify multiple times or a level using --verbose=n, max level/times is 2)
+ 
+@@ -146,6 +148,7 @@ command:
+           --cache-dir directory              set the cache directory. (default: use system default cache directory)
+           --cleanup-cache                    auto remove old cache directories
+           --compression mode                 compression mode (only available for repository format version 2), one of (auto|off|fastest|better|max) (default: $RESTIC_COMPRESSION) (default auto)
++          --dscp value                       set the DSCP value of connections to HTTP-based backends, a name such as CS1 or LE, or a number (default: $RESTIC_DSCP)
+           --http-user-agent string           set a http user agent for outgoing http requests
+           --insecure-no-password             use an empty password for the repository, must be passed to every restic command (insecure)
+           --insecure-tls                     skip TLS certificate verification when connecting to the repository (insecure)
+@@ -165,6 +168,7 @@ command:
+           --repository-file file             file to read the repository location from (default: $RESTIC_REPOSITORY_FILE)
+           --retry-lock duration              retry to lock the repository if it is already locked, takes a value like 5m or 2h (default: no retries)
+           --stuck-request-timeout duration   duration after which to retry stuck requests (default 5m0s)
++          --tcp-congestion name              set the TCP congestion control name of connections to HTTP-based backends (default: $RESTIC_TCP_CONGESTION)
+           --tls-client-cert file             path to a file containing PEM encoded TLS client certificate and private key (default: $RESTIC_TLS_CLIENT_CERT)
+       -v, --verbose                          be verbose (specify multiple times or a level using --verbose=n, max level/times is 2)
+ 
+diff --git a/internal/backend/http_transport.go b/internal/backend/http_transport.go
+index bf8dcdd..0fbb90a 100644
+--- a/internal/backend/http_transport.go
++++ b/internal/backend/http_transport.go
+@@ -33,6 +33,12 @@ type TransportOptions struct {
+ 
+ 	// Timeout after which to retry stuck requests
+ 	StuckRequestTimeout time.Duration
++
++	// DSCP value for outgoing connections, as a name (such as CS1) or a number
++	DSCP string
++
++	// TCP congestion control for outgoing connections
++	TCPCongestion string
+ }
+ 
+ // readPEMCertKey reads a file and returns the PEM encoded certificate and key
+@@ -70,13 +76,26 @@ func readPEMCertKey(filename string) (certs []byte, key []byte, err error) {
+ // a custom rootCertFilename is non-empty, it must point to a valid PEM file,
+ // otherwise the function will return an error.
+ func Transport(opts TransportOptions) (http.RoundTripper, error) {
++	dialer := &net.Dialer{
++		Timeout:   30 * time.Second,
++		KeepAlive: 30 * time.Second,
++	}
++
++	sockOpts, err := newSocketOptions(opts)
++	if err != nil {
++		return nil, err
++	}
++	if !sockOpts.empty() {
++		if err := sockOpts.check(); err != nil {
++			return nil, err
++		}
++		dialer.Control = sockOpts.control()
++	}
++
+ 	// copied from net/http
+ 	tr := &http.Transport{
+-		Proxy: http.ProxyFromEnvironment,
+-		DialContext: (&net.Dialer{
+-			Timeout:   30 * time.Second,
+-			KeepAlive: 30 * time.Second,
+-		}).DialContext,
++		Proxy:                 http.ProxyFromEnvironment,
++		DialContext:           dialer.DialContext,
+ 		MaxIdleConns:          100,
+ 		MaxIdleConnsPerHost:   100,
+ 		IdleConnTimeout:       90 * time.Second,
+diff --git a/internal/backend/sockopt.go b/internal/backend/sockopt.go
+new file mode 100644
+index 0000000..70bd2a9
+--- /dev/null
++++ b/internal/backend/sockopt.go
+@@ -0,0 +1,109 @@
++package backend
++
++import (
++	"context"
++	"net"
++	"strconv"
++	"strings"
++	"syscall"
++
++	"github.com/restic/restic/internal/errors"
++)
++
++// socketOptions are applied to every TCP connection of the HTTP transport.
++type socketOptions struct {
++	// dscp is the DSCP value (0-63), or -1 to leave it unchanged.
++	dscp int
++	// congestion is the name of the TCP congestion control, or "" to leave it
++	// unchanged.
++	congestion string
++}
++
++func (o socketOptions) empty() bool {
++	return o.dscp < 0 && o.congestion == ""
++}
++
++var dscpNames = map[string]int{
++	"LE": 1,
++	"EF": 46,
++}
++
++func init() {
++	for i := 0; i < 8; i++ {
++		dscpNames["CS"+strconv.Itoa(i)] = 8 * i
++	}
++	for class := 1; class <= 4; class++ {
++		for drop := 1; drop <= 3; drop++ {
++			dscpNames["AF"+strconv.Itoa(class)+strconv.Itoa(drop)] = 8*class + 2*drop
++		}
++	}
++}
++
++// parseDSCP parses a DSCP name (such as CS1, AF21, EF or LE) or a number from
++// 0 to 63. An empty string returns -1.
++func parseDSCP(s string) (int, error) {
++	if s == "" {
++		return -1, nil
++	}
++	if v, ok := dscpNames[strings.ToUpper(s)]; ok {
++		return v, nil
++	}
++	v, err := strconv.Atoi(s)
++	if err != nil || v < 0 || v > 63 {
++		return 0, errors.Errorf("invalid DSCP value %q, use a name such as CS1, AF21, EF or LE, or a number from 0 to 63", s)
++	}
++	return v, nil
++}
++
++func newSocketOptions(opts TransportOptions) (socketOptions, error) {
++	dscp, err := parseDSCP(opts.DSCP)
++	if err != nil {
++		return socketOptions{}, err
++	}
++	return socketOptions{dscp: dscp, congestion: opts.TCPCongestion}, nil
++}
++
++// control returns a function for net.Dialer.Control that applies the options.
++func (o socketOptions) control() func(network, address string, c syscall.RawConn) error {
++	return func(network, _ string, c syscall.RawConn) error {
++		if network != "tcp4" && network != "tcp6" {
++			return nil
++		}
++		var serr error
++		err := c.Control(func(fd uintptr) {
++			if o.dscp >= 0 {
++				if serr = setDSCP(fd, network, o.dscp); serr != nil {
++					serr = errors.Errorf("set DSCP: %v", serr)
++					return
++				}
++			}
++			if o.congestion != "" {
++				if serr = setCongestion(fd, o.congestion); serr != nil {
++					serr = errors.Errorf("set TCP congestion control %q: %v", o.congestion, serr)
++				}
++			}
++		})
++		if err != nil {
++			return err
++		}
++		return serr
++	}
++}
++
++// check applies the options to a local TCP socket, so that an unsupported
++// value is reported once instead of on every connection.
++func (o socketOptions) check() error {
++	lc := net.ListenConfig{Control: o.control()}
++	l, err := lc.Listen(context.Background(), "tcp", "localhost:0")
++	if err != nil {
++		var opErr *net.OpError
++		if errors.As(err, &opErr) {
++			err = opErr.Err
++		}
++		if o.congestion != "" && errors.Is(err, syscall.EPERM) {
++			err = errors.Errorf("%v (on Linux, add it to net.ipv4.tcp_allowed_congestion_control)", err)
++		}
++		return err
++	}
++	return l.Close()
++}
+diff --git a/internal/backend/sockopt_congestion.go b/internal/backend/sockopt_congestion.go
+new file mode 100644
+index 0000000..a446196
+--- /dev/null
++++ b/internal/backend/sockopt_congestion.go
+@@ -0,0 +1,9 @@
++//go:build linux || freebsd || solaris
++
++package backend
++
++import "golang.org/x/sys/unix"
++
++func setCongestion(fd uintptr, name string) error {
++	return unix.SetsockoptString(int(fd), unix.IPPROTO_TCP, unix.TCP_CONGESTION, name)
++}
+diff --git a/internal/backend/sockopt_congestion_other.go b/internal/backend/sockopt_congestion_other.go
+new file mode 100644
+index 0000000..f266a53
+--- /dev/null
++++ b/internal/backend/sockopt_congestion_other.go
+@@ -0,0 +1,9 @@
++//go:build !(linux || freebsd || solaris)
++
++package backend
++
++import "github.com/restic/restic/internal/errors"
++
++func setCongestion(_ uintptr, _ string) error {
++	return errors.New("not supported on this platform")
++}
+diff --git a/internal/backend/sockopt_linux_test.go b/internal/backend/sockopt_linux_test.go
+new file mode 100644
+index 0000000..34292a8
+--- /dev/null
++++ b/internal/backend/sockopt_linux_test.go
+@@ -0,0 +1,76 @@
++package backend
++
++import (
++	"net"
++	"net/http"
++	"net/http/httptest"
++	"strings"
++	"testing"
++
++	rtest "github.com/restic/restic/internal/test"
++	"golang.org/x/sys/unix"
++)
++
++func TestSocketOptionsApplied(t *testing.T) {
++	for _, network := range []string{"tcp4", "tcp6"} {
++		t.Run(network, func(t *testing.T) {
++			addr := "127.0.0.1:0"
++			if network == "tcp6" {
++				addr = "[::1]:0"
++			}
++			l, err := net.Listen(network, addr)
++			if err != nil {
++				t.Skipf("cannot listen on %v: %v", network, err)
++			}
++			defer func() { _ = l.Close() }()
++
++			// reno is always built into Linux
++			o := socketOptions{dscp: 8, congestion: "reno"}
++			d := net.Dialer{Control: o.control()}
++			conn, err := d.Dial(network, l.Addr().String())
++			rtest.OK(t, err)
++			defer func() { _ = conn.Close() }()
++
++			raw, err := conn.(*net.TCPConn).SyscallConn()
++			rtest.OK(t, err)
++			var tos int
++			var cc string
++			var serr error
++			rtest.OK(t, raw.Control(func(fd uintptr) {
++				if network == "tcp6" {
++					tos, serr = unix.GetsockoptInt(int(fd), unix.IPPROTO_IPV6, unix.IPV6_TCLASS)
++				} else {
++					tos, serr = unix.GetsockoptInt(int(fd), unix.IPPROTO_IP, unix.IP_TOS)
++				}
++				if serr != nil {
++					return
++				}
++				cc, serr = unix.GetsockoptString(int(fd), unix.IPPROTO_TCP, unix.TCP_CONGESTION)
++			}))
++			rtest.OK(t, serr)
++			rtest.Equals(t, 8<<2, tos)
++			rtest.Equals(t, "reno", strings.TrimRight(cc, "\x00"))
++		})
++	}
++}
++
++func TestTransportSocketOptions(t *testing.T) {
++	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
++		w.WriteHeader(http.StatusOK)
++	}))
++	defer srv.Close()
++
++	rt, err := Transport(TransportOptions{DSCP: "CS1", TCPCongestion: "reno"})
++	rtest.OK(t, err)
++	req, err := http.NewRequest(http.MethodGet, srv.URL, nil)
++	rtest.OK(t, err)
++	res, err := rt.RoundTrip(req)
++	rtest.OK(t, err)
++	rtest.OK(t, res.Body.Close())
++	rtest.Equals(t, http.StatusOK, res.StatusCode)
++}
++
++func TestTransportUnknownCongestion(t *testing.T) {
++	_, err := Transport(TransportOptions{TCPCongestion: "no-such-congestion-control"})
++	rtest.Assert(t, err != nil, "expected an error for an unknown congestion control")
++}
+diff --git a/internal/backend/sockopt_other.go b/internal/backend/sockopt_other.go
+new file mode 100644
+index 0000000..421fbfb
+--- /dev/null
++++ b/internal/backend/sockopt_other.go
+@@ -0,0 +1,9 @@
++//go:build !(linux || darwin || freebsd || netbsd || openbsd || dragonfly || solaris)
++
++package backend
++
++import "github.com/restic/restic/internal/errors"
++
++func setDSCP(_ uintptr, _ string, _ int) error {
++	return errors.New("not supported on this platform")
++}
+diff --git a/internal/backend/sockopt_test.go b/internal/backend/sockopt_test.go
+new file mode 100644
+index 0000000..cca1d45
+--- /dev/null
++++ b/internal/backend/sockopt_test.go
+@@ -0,0 +1,39 @@
++package backend
++
++import (
++	"testing"
++
++	rtest "github.com/restic/restic/internal/test"
++)
++
++func TestParseDSCP(t *testing.T) {
++	for _, test := range []struct {
++		in   string
++		want int
++	}{
++		{"", -1},
++		{"CS0", 0},
++		{"cs1", 8},
++		{"CS7", 56},
++		{"AF11", 10},
++		{"af43", 38},
++		{"EF", 46},
++		{"LE", 1},
++		{"0", 0},
++		{"63", 63},
++	} {
++		got, err := parseDSCP(test.in)
++		rtest.OK(t, err)
++		rtest.Equals(t, test.want, got, test.in)
++	}
++
++	for _, in := range []string{"64", "-1", "CS8", "AF14", "AF51", "x", "0x20"} {
++		_, err := parseDSCP(in)
++		rtest.Assert(t, err != nil, "expected an error for %q", in)
++	}
++}
++
++func TestTransportInvalidDSCP(t *testing.T) {
++	_, err := Transport(TransportOptions{DSCP: "CS9"})
++	rtest.Assert(t, err != nil, "expected an error for an invalid DSCP value")
++}
+diff --git a/internal/backend/sockopt_unix.go b/internal/backend/sockopt_unix.go
+new file mode 100644
+index 0000000..2db61e2
+--- /dev/null
++++ b/internal/backend/sockopt_unix.go
+@@ -0,0 +1,12 @@
++//go:build linux || darwin || freebsd || netbsd || openbsd || dragonfly || solaris
++
++package backend
++
++import "golang.org/x/sys/unix"
++
++func setDSCP(fd uintptr, network string, dscp int) error {
++	if network == "tcp6" {
++		return unix.SetsockoptInt(int(fd), unix.IPPROTO_IPV6, unix.IPV6_TCLASS, dscp<<2)
++	}
++	return unix.SetsockoptInt(int(fd), unix.IPPROTO_IP, unix.IP_TOS, dscp<<2)
++}
+diff --git a/internal/global/global.go b/internal/global/global.go
+index 763affd..32bd0a8 100644
+--- a/internal/global/global.go
++++ b/internal/global/global.go
+@@ -117,6 +117,8 @@ func (opts *Options) AddFlags(f *pflag.FlagSet) {
+ 	f.StringSliceVarP(&opts.Options, "option", "o", []string{}, "set extended option (`key=value`, can be specified multiple times)")
+ 	f.StringVar(&opts.HTTPUserAgent, "http-user-agent", "", "set a http user agent for outgoing http requests (default: $RESTIC_HTTP_USER_AGENT)")
+ 	f.DurationVar(&opts.StuckRequestTimeout, "stuck-request-timeout", 5*time.Minute, "`duration` after which to retry stuck requests")
++	f.StringVar(&opts.DSCP, "dscp", "", "set the DSCP `value` of connections to HTTP-based backends, a name such as CS1 or LE, or a number (default: $RESTIC_DSCP)")
++	f.StringVar(&opts.TCPCongestion, "tcp-congestion", "", "set the TCP congestion control `name` of connections to HTTP-based backends (default: $RESTIC_TCP_CONGESTION)")
+ 
+ 	opts.Repo = os.Getenv("RESTIC_REPOSITORY")
+ 	opts.RepositoryFile = os.Getenv("RESTIC_REPOSITORY_FILE")
+@@ -133,6 +135,8 @@ func (opts *Options) AddFlags(f *pflag.FlagSet) {
+ 	if os.Getenv("RESTIC_HTTP_USER_AGENT") != "" {
+ 		opts.HTTPUserAgent = os.Getenv("RESTIC_HTTP_USER_AGENT")
+ 	}
++	opts.DSCP = os.Getenv("RESTIC_DSCP")
++	opts.TCPCongestion = os.Getenv("RESTIC_TCP_CONGESTION")
+ }
+ 
+ func (opts *Options) PreRun(needsPassword bool) error {
