@@ -21,7 +21,7 @@ ebpf = ["dep:aya"]
 [dependencies]
 clap = { version = "4.5", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "suggestions", "color", "env", "wrap_help"] }
 clap_complete = "4.5"
-clap_mangen = "0.2"
+clap_mangen = "0.3"
 libc = "0.2"
 log = { version = "0.4", features = ["std"] }
 aya = { version = "=0.13.1", optional = true }
